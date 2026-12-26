@@ -255,8 +255,8 @@ module tb_cpu;
     int          stall_cycles = 0;
     int          flush_cycles = 0;
     // Test 23: stall cycles counted while one given instruction sits in ID
-    logic [31:0] no_stall_pc = 32'hFFFF_FFFF, one_stall_pc = 32'hFFFF_FFFF;
-    int          stalls_at_no_stall_pc = 0, stalls_at_one_stall_pc = 0;
+    logic [31:0] no_stall_pc = 32'hFFFF_FFFF, one_stall_pc = 32'hFFFF_FFFF, x0_stall_pc = 32'hFFFF_FFFF;
+    int          stalls_at_no_stall_pc = 0, stalls_at_one_stall_pc = 0, stalls_at_x0_stall_pc = 0;
     logic        trace;
     logic        events;
 
@@ -279,6 +279,7 @@ module tb_cpu;
             // A stall holds the dependent instruction in ID, so if_id_pc says which one is waiting
             if (uut.stall && uut.if_id_pc == no_stall_pc)  stalls_at_no_stall_pc++;
             if (uut.stall && uut.if_id_pc == one_stall_pc) stalls_at_one_stall_pc++;
+            if (uut.stall && uut.if_id_pc == x0_stall_pc)  stalls_at_x0_stall_pc++;
             if (uut.flush) flush_cycles++;
             if (uut.mem_wb_valid) begin
                 // RV32I without C: every retired PC is 4-byte aligned
@@ -522,6 +523,9 @@ module tb_cpu;
         emit(LW(29, 0, 0));           // x29 = 4
         one_stall_pc = n_inst * 4;
         emit(ADD(29, 29, 0));         // reads x29 right after the load: exactly 1 stall
+        emit(LW(0, 0, 0));            // the loaded value is thrown away
+        x0_stall_pc = n_inst * 4;
+        emit(ADD(29, 0, 0));          // reads x0, which does not come from the load: 0 stalls
 
         // Test 24: wrong-path stores must not write memory. They do not retire, so only memory shows them.
         // A store directly behind a taken branch is covered by Test 20.
@@ -643,6 +647,19 @@ module tb_cpu;
         emit(ADDI(27, 0, -1));        // skipped
         emit(BEQ(11, 29, 8));         // taken
         emit(SW(1, 'h148, 0));        // mem[0x148] = 1 only if not taken
+
+        // Test 31: a wrong-path JALR in ID when the branch or jump is taken, as in `if (!p) return -1;` where the
+        // ret of the other path is the second instruction behind the branch. Tests 13 and 22 have the jump in EX.
+        // If it survives, it goes to the instruction behind the store.
+        emit(BEQ(0, 0, 16));          // taken
+        emit(ADDI(27, 0, -1));        // skipped
+        emit(JALR(0, 0, (n_inst + 3) * 4)); // wrong path, second behind the branch
+        emit(ADDI(27, 0, -1));        // skipped
+        emit(SW(2, 'h14C, 0));        // branch target: mem[0x14C] = 2
+        emit(JAL(0, 12));
+        emit(JALR(0, 0, (n_inst + 3) * 4)); // wrong path, first behind the jump
+        emit(ADDI(27, 0, -1));        // skipped
+        emit(SW(2, 'h150, 0));        // jump target: mem[0x150] = 2
 
         // Halt: jump to self
         halt_pc = n_inst * 4;
@@ -767,6 +784,7 @@ module tb_cpu;
         check_mem(32'hBC, 32'd29, "addi imm = lw rd");
         check(stalls_at_no_stall_pc,  0, "stalls: addi imm[4:0] = lw rd");
         check(stalls_at_one_stall_pc, 1, "stalls: real load-use");
+        check(stalls_at_x0_stall_pc,  0, "stalls: x0 behind lw x0");
         // Test 24
         check_mem(32'hCC, 32'hDEAD_BEEF, "wrong-path store behind jal");
         check_mem(32'hD0, 32'hDEAD_BEEF, "wrong-path store, second");
@@ -802,6 +820,9 @@ module tb_cpu;
         check_mem(32'h140, 32'h2, "store base = return address");
         check_mem(32'h144, 32'h0, "branch on a return address, rs1");
         check_mem(32'h148, 32'h0, "branch on a return address, rs2");
+        // Test 31
+        check_mem(32'h14C, 32'h2, "branch target over a jalr in ID");
+        check_mem(32'h150, 32'h2, "jump target over a jalr in ID");
     endtask
 
     // ==================================== Main ====================================

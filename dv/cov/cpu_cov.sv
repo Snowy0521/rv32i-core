@@ -16,9 +16,16 @@ module cpu_cov (
     input logic [2:0] id_ex_funct3,   // which one
     input logic [31:0] alu_a_fwd,     // rs1 and rs2 in EX, after forwarding
     input logic [31:0] alu_b_fwd,
+    input logic if_id_valid,          // there is an instruction in ID
+    input logic [6:0] id_ex_opcode,   // the instruction in EX, ID and IF
+    input logic [6:0] opcode,
+    input logic [31:0] instruction,
     input logic mem_wb_valid,         // the instruction in WB retires
     input logic [31:0] mem_wb_instruction
 );
+    localparam logic [6:0] OP = 7'h33, OP_IMM = 7'h13, LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
+                           JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F;
+
     // What wants to change the normal flow in this cycle. When two do, one must win.
     covergroup cg_control;
         control: coverpoint {stall, branch_condition_met, jump_taken_ex} {
@@ -131,12 +138,36 @@ module cpu_cov (
         }
     endgroup
 
+    // What is on the wrong path when a branch or a jump is taken, by position: a flush that misses one kind of
+    // instruction in one stage is a bug of its own. A wrong-path ret in ID was never tested, only in EX.
+    // These never retire, so this one has to look at the pipeline. Sampled once for each position.
+    typedef enum logic [2:0] {
+        BRANCH_1, BRANCH_2, BRANCH_3, // behind a taken branch in MEM: EX, ID, IF
+        JUMP_1, JUMP_2                // behind a jump in EX: ID, IF
+    } position_t;
+    position_t  flush_position;
+    logic [6:0] flush_opcode;
+
+    covergroup cg_flush;
+        position: coverpoint flush_position {
+            bins branch_1 = {BRANCH_1}; bins branch_2 = {BRANCH_2}; bins branch_3 = {BRANCH_3};
+            bins jump_1 = {JUMP_1}; bins jump_2 = {JUMP_2};
+        }
+        flushed: coverpoint flush_opcode {
+            bins alu    = {OP, OP_IMM};
+            bins upper  = {LUI, AUIPC};
+            bins load   = {LOAD};
+            bins store  = {STORE};
+            bins branch = {BRANCH};
+            bins jal    = {JAL};
+            bins jalr   = {JALR};
+        }
+        position_x_flushed: cross position, flushed;
+    endgroup
+
     // Which dependencies the programs contain: who reads a register, what wrote it, how many cycles apart.
     // Worked out from the retired instructions alone, not from forward_a/b or stall, so a wrong core cannot
     // hide a dependency. A cross without the reader hid that no loaded value was ever used as an address.
-    localparam logic [6:0] OP = 7'h33, OP_IMM = 7'h13, LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
-                           JALR = 7'h67, JAL = 7'h6F, FENCE = 7'h0F;
-
     // The last three cycles of WB, [1] is the cycle before this one. They hold what the three stages in
     // front of the reader (EX/MEM, MEM/WB, register file) held when it was in EX.
     logic [3:1]      past_valid;  // an instruction retired, not a bubble
@@ -170,7 +201,10 @@ module cpu_cov (
     function automatic writer_t writer_of(logic [4:0] r);
         for (int d = 1; d <= 3; d++) begin
             if (r != 5'd0 && past_valid[d] && past_rd[d] == r) begin
-                if (past_opcode[d] == LOAD) return d == 3 ? LOAD_3 : d == 2 && !past_valid[1] ? LOAD_STALL : d == 2 ? LOAD_2 : NONE;
+                if (past_opcode[d] == LOAD) begin
+                    if (d == 2) return past_valid[1] ? LOAD_2 : LOAD_STALL;
+                    return d == 3 ? LOAD_3 : NONE;
+                end
                 if (past_opcode[d] inside {JAL, JALR}) return d == 3 ? LINK_3 : NONE;
                 return d == 1 ? ALU_1 : d == 2 ? ALU_2 : ALU_3;
             end
@@ -218,9 +252,18 @@ module cpu_cov (
     cg_branch  branch_cov  = new;
     cg_instruction instruction_cov = new;
     cg_depend  depend_cov  = new;
+    cg_flush   flush_cov   = new;
+
+    task automatic sample_flush(input position_t position, input logic [6:0] op);
+        flush_position = position;
+        flush_opcode = op;
+        flush_cov.sample();
+    endtask
 
     // Sampled by hand, not with `covergroup ... @(posedge clk)`: Verilator 5.053 then samples after the
     // registers have changed, and can mix new registers with old combinational values.
+    // tb_firmware.v ends the simulation between two clock edges, so the store to tohost that ends a program is
+    // in the trace but not counted here.
     always @(posedge clk) begin
         if (!reset) begin
             control_cov.sample();
@@ -231,6 +274,14 @@ module cpu_cov (
             if (mem_wb_valid) begin
                 instruction_cov.sample();
                 depend_cov.sample();
+            end
+            if (branch_condition_met) begin
+                if (id_ex_valid) sample_flush(BRANCH_1, id_ex_opcode);
+                if (if_id_valid) sample_flush(BRANCH_2, opcode);
+                sample_flush(BRANCH_3, instruction[6:0]);
+            end else if (jump_taken_ex) begin
+                if (if_id_valid) sample_flush(JUMP_1, opcode);
+                sample_flush(JUMP_2, instruction[6:0]);
             end
         end
     end

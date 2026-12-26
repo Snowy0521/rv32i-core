@@ -87,6 +87,46 @@ class branch_stream_base extends riscv_rand_instr_stream;
     instr_list.push_back(jalr);
   endfunction
 
+  // store <data>, <offset>(<base>)
+  function void add_store(riscv_instr_name_t name, riscv_reg_t base, string offset, riscv_reg_t data);
+    riscv_instr store = riscv_instr::get_instr(name);
+    `DV_CHECK_RANDOMIZE_WITH_FATAL(store, rs1 == base; rs2 == data;)
+    push_mem(store, offset);
+  endfunction
+
+  // load <new register>, <offset>(<base>)
+  function riscv_reg_t add_load(riscv_instr_name_t name, riscv_reg_t base, string offset);
+    riscv_instr load = riscv_instr::get_instr(name);
+    `DV_CHECK_RANDOMIZE_WITH_FATAL(load,
+      rs1 == base;
+      !(rd inside {cfg.reserved_regs, reserved_rd, ZERO});
+    )
+    push_mem(load, offset);
+    return load.rd;
+  endfunction
+
+  // Random width, and a random aligned address near the register of the last add_region_la.
+  // Returns the loaded register.
+  function riscv_reg_t add_rand_load(riscv_reg_t base);
+    riscv_instr_name_t names[5] = '{LB, LH, LW, LBU, LHU};
+    int i = $urandom_range(0, 4);
+    return add_load(names[i], base, rand_offset(i % 3));  // LBU, LHU: 3, 4 -> 0, 1
+  endfunction
+
+  function void add_rand_store(riscv_reg_t base);
+    riscv_instr_name_t names[3] = '{SB, SH, SW};
+    int width_log2 = $urandom_range(0, 2);
+    riscv_instr store = riscv_instr::get_instr(names[width_log2]);
+    `DV_CHECK_RANDOMIZE_WITH_FATAL(store, rs1 == base;)
+    push_mem(store, rand_offset(width_log2));
+  endfunction
+
+  function void push_mem(riscv_instr instr, string offset);
+    instr.imm_str = offset;
+    instr.process_load_store = 0;  // keep this offset
+    instr_list.push_back(instr);
+  endfunction
+
   // Call before set_label. atomic: riscv-dv must not insert anything between these instructions.
   function void make_atomic();
     foreach (instr_list[i]) begin

@@ -20,9 +20,11 @@ LINK = "the first instruction at a jump target reads the return address only by 
 MISSES = {
     "tb_cpu": {
         "cg_depend.*": "all combinations are the job of the random programs, the directed tests check selected ones",
+        "cg_flush.*": "the same",
     },
     "arch_test": {
         "cg_depend.*": "one instruction per test: the operands come from the same few code patterns",
+        "cg_flush.*": "the tests jump over the same few instructions",
         "cg_control.control.branch_jump": "no jump directly behind a taken branch",
         "cg_control.control.stall": "no load is followed directly by an instruction that uses it",
         "cg_control.control.stall_branch": "the same",

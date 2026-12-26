@@ -51,7 +51,7 @@ class redirect_then_mem_stream extends branch_stream_base;
     endcase
 
     if ($urandom_range(0, 1)) begin
-      repeat ($urandom_range(1, 2)) add_store();
+      repeat ($urandom_range(1, 2)) add_rand_store(base_reg);
     end else begin
       add_load_use();
     end
@@ -62,31 +62,10 @@ class redirect_then_mem_stream extends branch_stream_base;
     set_label(instr_list.size() - 1, target);
   endfunction
 
-  function void add_store();
-    riscv_instr_name_t names[3] = '{SB, SH, SW};
-    int width_log2 = $urandom_range(0, 2);
-    riscv_instr store = riscv_instr::get_instr(names[width_log2]);
-    `DV_CHECK_RANDOMIZE_WITH_FATAL(store, rs1 == base_reg;)
-    store.imm_str = rand_offset(width_log2);
-    store.process_load_store = 0;  // keep this offset
-    instr_list.push_back(store);
-  endfunction
-
   function void add_load_use();
-    riscv_instr_name_t names[5] = '{LB, LH, LW, LBU, LHU};
     riscv_instr_name_t users[$] = {ADD, SUB, XOR, OR, AND, SLT, SLTU, SLL, SRL, SRA};
-    int i = $urandom_range(0, 4);
-    riscv_instr load = riscv_instr::get_instr(names[i]);
     riscv_instr user = riscv_instr::get_rand_instr(.include_instr(users));
-    riscv_reg_t d;
-    `DV_CHECK_RANDOMIZE_WITH_FATAL(load,
-      rs1 == base_reg;
-      !(rd inside {cfg.reserved_regs, reserved_rd, ZERO});
-    )
-    load.imm_str = rand_offset(i % 3);  // LBU, LHU: 3, 4 -> 0, 1
-    load.process_load_store = 0;
-    instr_list.push_back(load);
-    d = load.rd;
+    riscv_reg_t d = add_rand_load(base_reg);
     if ($urandom_range(0, 1)) begin
       `DV_CHECK_RANDOMIZE_WITH_FATAL(user, rs1 == d; !(rd inside {cfg.reserved_regs, reserved_rd});)
     end else begin

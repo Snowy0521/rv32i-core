@@ -1,0 +1,72 @@
+// Any kind of instruction in each of the three places behind a taken branch or a jump.
+//
+//           la    base, region + n
+//           la    t2, target_2 - k
+//           la    t1, target_1               JALR only
+//           <0-2 random instructions>
+//           beq   r, r, target_1             or: jal, jalr. Half of the branches are always taken,
+//                                            the others are a random compare
+//           <3 instructions>                 each one a load, a store, a branch, JAL or JALR to target_2, or a
+//                                            random ALU instruction, LUI or AUIPC
+//   target_1:
+//           <1-3 random instructions>
+//   target_2:
+//           <random instruction>
+//
+// The other streams put the jump directly behind the branch, so there never was a JALR in the second place, or
+// behind a jump: no test noticed a wrong-path ret in ID that is not flushed. It is common code:
+// `if (!p) return -1; return *p;` compiles to beqz, lw, ret.
+// Jumps on the wrong path go to target_2, so one that survives skips target_1.
+// If the branch is not taken the three instructions execute, which is a valid program too.
+class wrong_path_stream extends branch_stream_base;
+
+  `uvm_object_utils(wrong_path_stream)
+
+  function new(string name = "");
+    super.new(name);
+  endfunction
+
+  function void post_randomize();
+    string target_1 = {label, "_target_1"};
+    string target_2 = {label, "_target_2"};
+    int redirect = $urandom_range(0, 3);
+    int k = $urandom_range(0, 2047) - 1024;
+    riscv_reg_t base, t1, t2;
+    int target_1_idx;
+
+    instr_list.delete();
+    reserved_rd.delete();
+    setup_allowed_instr(.no_branch(1), .no_load_store(1));
+
+    base = add_region_la();
+    t2 = add_la($sformatf("%0s-(%0d)", target_2, k));
+    if (redirect == 3) t1 = add_la(target_1);
+    add_random($urandom_range(0, 2));
+
+    case (redirect)
+      2: add_jal(target_1);
+      3: add_jalr(t1, 0);
+      default: add_branch(target_1, .always_taken($urandom_range(0, 1)));
+    endcase
+
+    repeat (3) begin
+      case ($urandom_range(0, 5))
+        0: void'(add_rand_load(base));
+        1: add_rand_store(base);
+        2: add_branch(target_2, .always_taken(0));
+        3: add_jal(target_2);
+        4: add_jalr(t2, k);
+        5: add_random(1);
+      endcase
+    end
+
+    target_1_idx = instr_list.size();
+    add_random($urandom_range(1, 3));
+    add_random(1);
+
+    make_atomic();
+    set_label(target_1_idx, target_1);
+    set_label(instr_list.size() - 1, target_2);
+  endfunction
+
+endclass

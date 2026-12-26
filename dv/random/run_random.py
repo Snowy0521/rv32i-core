@@ -92,6 +92,7 @@ STREAMS = [
     ("branch_then_jump_stream", 30),                # user_extension/
     ("redirect_then_mem_stream", 60),               # user_extension/
     ("loaded_value_stream", 40),                    # user_extension/
+    ("wrong_path_stream", 40),                      # user_extension/
 ]
 
 VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module", "riscv_instr_gen_tb_top",
@@ -100,7 +101,8 @@ VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module"
 
 # Situations that the programs must contain, counted in the Spike trace. lu-: a load and right behind it an
 # instruction that uses the result, by what it uses it for. A total hid that some uses never happened.
-SITUATIONS = ("lu-alu", "lu-ld-base", "lu-st-base", "lu-st-data", "lu-branch", "lu-jalr", "br+jal", "br+jalr", "br+store", "br+load-use", "jump+store")
+SITUATIONS = ("lu-alu", "lu-ld-base", "lu-st-base", "lu-st-data", "lu-branch", "lu-jalr",
+              "br+jal", "br+jalr", "br+store", "br+load-use", "jump+store")
 
 
 class Result(NamedTuple):
@@ -388,7 +390,8 @@ def main():
     ap.add_argument("--spike", default="spike")
     ap.add_argument("--prefix", default="riscv32-unknown-elf", help="toolchain prefix")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1)
-    ap.add_argument("--sva", action="store_true", help="simulate with Verilator, the assertions in dv/sva and the coverage in dv/cov")
+    ap.add_argument("--sva", action="store_true",
+                    help="simulate with Verilator, the assertions in dv/sva and the coverage in dv/cov")
     args = ap.parse_args()
     args.sim = WORK / ("tb_firmware.sva" if args.sva else "tb_firmware.vvp")
     if args.seeds and args.new:

@@ -55,7 +55,8 @@ module cpu_sva (
         else $error("memory write to 0x%h, but no store retires", $past(dmem_addr));
 
     // The instruction in ID waits for the load in EX, so IF and ID must not move, or an instruction is
-    // lost. EX gets a bubble, or the waiting instruction is in ID and EX and executes twice. A flush wins over the stall: then both are on the wrong path and must not be kept.
+    // lost. EX gets a bubble, or the waiting instruction is in ID and EX and executes twice.
+    // A flush wins over the stall: then both are on the wrong path and must not be kept.
     a_stall_holds: assert property (@(posedge clk) disable iff (reset)
         stall && !flush |=> $stable(pc) && !id_ex_valid &&
         $stable({if_id_valid, if_id_pc, if_id_pc_plus4, if_id_instruction}))
@@ -69,6 +70,14 @@ module cpu_sva (
         wb_is_load && wb_rd != 5'd0 |=>
         !(mem_wb_valid && (wb_rs1 == $past(wb_rd) || wb_rs2 == $past(wb_rd))))
         else $error("0x%h reads x%0d right behind the load of it: no stall", mem_wb_instruction, $past(wb_rd));
+
+    // The other direction of a_load_use: no stall that nobody needs. It only costs a cycle, so the results are
+    // right and the comparison with Spike passes. An empty cycle in WB directly behind a load can only be a
+    // stall (a flush is at least one instruction further back), so the next one must read the loaded register.
+    a_stall_needed: assert property (@(posedge clk) disable iff (reset)
+        $past(wb_is_load) && !mem_wb_valid |=>
+        mem_wb_valid && $past(wb_rd, 2) != 5'd0 && (wb_rs1 == $past(wb_rd, 2) || wb_rs2 == $past(wb_rd, 2)))
+        else $error("stall behind a load of x%0d, but 0x%h does not read it", $past(wb_rd, 2), mem_wb_instruction);
 
     // A branch is decided in MEM, so the three instructions behind it (IF, ID, EX) are on the wrong path
     // and become bubbles. The branch itself is on the right path and retires.

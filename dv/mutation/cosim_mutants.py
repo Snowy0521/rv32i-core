@@ -43,7 +43,10 @@ def run(suite, name, find, work_dir, mem_addr_bits, jobs, sim_name):
     print(f"\n{'mutant':<28}found by")
     count, errors, unexplained, stale, silent = 0, [], [], [], []
     for m, (found, error) in zip(MUTANTS, outcomes):
+        must_fire = sim_name.endswith(".sva") and "sva" in m
         reason = m.get("misses", {}).get(suite) or (m["note"] if m["expect"] == "survives" else None)
+        if must_fire:
+            reason = None  # `misses` is about the comparison with Spike; an assertion also sees time (m37)
         if error:
             errors.append(m["id"])
             text = f"ERROR: {error}"
@@ -56,7 +59,7 @@ def run(suite, name, find, work_dir, mem_addr_bits, jobs, sim_name):
             text = f"NOT FOUND: {reason or m['desc']}"
             if not reason:
                 unexplained.append(m["id"])
-        if sim_name.endswith(".sva") and "sva" in m and f"assertion {m['sva']}:" not in text:
+        if must_fire and f"assertion {m['sva']}:" not in text:
             silent.append(m["id"])
         print(f"{m['id']:<28}{text}")
 
