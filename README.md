@@ -61,7 +61,7 @@ make check         # everything, before a commit
 
 ## Next
 
-- More [functional coverage](dv/cov/cpu_cov.sv); so far every instruction, stalls, jumps and taken branches in the same cycle, forwarding sources, what each branch compares, register dependencies (who reads, what wrote it, how far apart), and what is flushed at each place behind a branch or jump
+- More [functional coverage](dv/cov/cpu_cov.sv); so far every instruction, stalls, jumps and taken branches in the same cycle, forwarding sources, what each branch compares, JALR targets with bit 0 set, register dependencies (who reads, what wrote it, how far apart), and what is flushed at each place behind a branch or jump
 - More [assertions](dv/sva/cpu_sva.sv) for the pipeline control logic; so far on stores, the load-use stall, taken branches, jumps and x0
 
 ## License

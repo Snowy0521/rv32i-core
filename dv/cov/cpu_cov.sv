@@ -16,6 +16,7 @@ module cpu_cov (
     input logic [2:0] id_ex_funct3,   // which one
     input logic [31:0] alu_a_fwd,     // rs1 and rs2 in EX, after forwarding
     input logic [31:0] alu_b_fwd,
+    input logic [31:0] id_ex_imm,     // the immediate of the instruction in EX
     input logic if_id_valid,          // there is an instruction in ID
     input logic [6:0] id_ex_opcode,   // the instruction in EX, ID and IF
     input logic [6:0] opcode,
@@ -88,6 +89,18 @@ module cpu_cov (
             bins bge  = {3'b101};
             bins bltu = {3'b110};
             bins bgeu = {3'b111};
+        }
+    endgroup
+
+    // JALR must clear bit 0 of rs1 + immediate. With an even sum a core that forgets it is right anyway (m11).
+    // Added up here again: in jump_target_ex the bit is already cleared.
+    logic [31:0] jalr_sum;
+    assign jalr_sum = alu_a_fwd + id_ex_imm;
+
+    covergroup cg_jalr;
+        sum: coverpoint jalr_sum[0] {
+            bins even = {1'b0};
+            bins odd  = {1'b1};
         }
     endgroup
 
@@ -250,6 +263,7 @@ module cpu_cov (
     cg_control control_cov = new;
     cg_forward forward_cov = new;
     cg_branch  branch_cov  = new;
+    cg_jalr    jalr_cov    = new;
     cg_instruction instruction_cov = new;
     cg_depend  depend_cov  = new;
     cg_flush   flush_cov   = new;
@@ -270,6 +284,7 @@ module cpu_cov (
             if (id_ex_valid && !branch_condition_met) begin
                 forward_cov.sample();
                 if (id_ex_branch) branch_cov.sample();
+                if (id_ex_opcode == JALR) jalr_cov.sample();
             end
             if (mem_wb_valid) begin
                 instruction_cov.sample();
