@@ -52,7 +52,7 @@ make check         # everything, before a commit
 | [`rtl/`](rtl/) | The core |
 | [`dv/`](dv/) | Verification: testbenches, Spike comparison, riscv-arch-test, random and mutation testing, assertions, functional coverage |
 | [`sw/`](sw/) | Firmware |
-| [`docs/`](docs/) | Setup, schematics, reference |
+| [`docs/`](docs/) | [Verification plan](docs/vplan.md), setup, schematics, reference |
 
 ## Limitations
 
