@@ -189,6 +189,15 @@ module tb_cpu;
         end
     endtask
 
+    // Test 32: the cycle in which each instruction retired, by its number in the program
+    int          retire_cycle [0:511];
+    int          cost_test;       // number of the first instruction of Test 32
+
+    // Cycles from the retirement of instruction `from` to that of `to`, counted from the start of Test 32
+    task automatic check_cycles(input int from, to, expected, input string name);
+        check(retire_cycle[cost_test + to] - retire_cycle[cost_test + from], expected, name);
+    endtask
+
     task automatic check_reg(input logic [4:0] r, input logic [31:0] expected, input string name);
         check(uut.register_file_init.registers[r], expected, $sformatf("x%0d %s", r, name));
     endtask
@@ -255,8 +264,10 @@ module tb_cpu;
     int          stall_cycles = 0;
     int          flush_cycles = 0;
     // Test 23: stall cycles counted while one given instruction sits in ID
-    logic [31:0] no_stall_pc = 32'hFFFF_FFFF, one_stall_pc = 32'hFFFF_FFFF, x0_stall_pc = 32'hFFFF_FFFF;
-    int          stalls_at_no_stall_pc = 0, stalls_at_one_stall_pc = 0, stalls_at_x0_stall_pc = 0;
+    logic [31:0] no_stall_pc = 32'hFFFF_FFFF, one_stall_pc = 32'hFFFF_FFFF, x0_stall_pc = 32'hFFFF_FFFF,
+                 lui_stall_pc = 32'hFFFF_FFFF;
+    int          stalls_at_no_stall_pc = 0, stalls_at_one_stall_pc = 0, stalls_at_x0_stall_pc = 0,
+                 stalls_at_lui_stall_pc = 0;
     logic        trace;
     logic        events;
 
@@ -280,6 +291,7 @@ module tb_cpu;
             if (uut.stall && uut.if_id_pc == no_stall_pc)  stalls_at_no_stall_pc++;
             if (uut.stall && uut.if_id_pc == one_stall_pc) stalls_at_one_stall_pc++;
             if (uut.stall && uut.if_id_pc == x0_stall_pc)  stalls_at_x0_stall_pc++;
+            if (uut.stall && uut.if_id_pc == lui_stall_pc) stalls_at_lui_stall_pc++;
             if (uut.flush) flush_cycles++;
             if (uut.mem_wb_valid) begin
                 // RV32I without C: every retired PC is 4-byte aligned
@@ -296,6 +308,7 @@ module tb_cpu;
                 end else if (uut.mem_wb_pc_plus4 == halt_pc + 4) halted = 1;
                 else begin
                     retired++;
+                    retire_cycle[uut.mem_wb_pc_plus4[10:2] - 1] = cycles;
                     if (uut.mem_wb_pc_plus4 <= last_retired_pc_plus4)
                         $fatal(1, "PC went backwards: retired pc=0x%h after pc=0x%h",
                                uut.mem_wb_pc_plus4 - 4, last_retired_pc_plus4 - 4);
@@ -526,6 +539,9 @@ module tb_cpu;
         emit(LW(0, 0, 0));            // the loaded value is thrown away
         x0_stall_pc = n_inst * 4;
         emit(ADD(29, 0, 0));          // reads x0, which does not come from the load: 0 stalls
+        emit(LW(29, 0, 0));
+        lui_stall_pc = n_inst * 4;
+        emit(LUI(29, 'hE8));          // imm[7:3] = 29 is in the rs1 field [19:15], but lui reads no register: 0 stalls
 
         // Test 24: wrong-path stores must not write memory. They do not retire, so only memory shows them.
         // A store directly behind a taken branch is covered by Test 20.
@@ -661,6 +677,22 @@ module tb_cpu;
         emit(ADDI(27, 0, -1));        // skipped
         emit(SW(2, 'h150, 0));        // jump target: mem[0x150] = 2
 
+        // Test 32: what each instruction costs. One that is too slow gives the right results, so only the cycles
+        // show it. By hand: a taken branch is decided in MEM, so 3 slots behind it are lost; a jump in EX, so 2.
+        cost_test = n_inst;
+        emit(ADDI(29, 0, 1));         // 0
+        emit(ADD(11, 29, 0));         // 1: x29 from EX/MEM, must not wait
+        emit(ADD(11, 29, 0));         // 2: x29 from MEM/WB, must not wait
+        emit(BEQ(1, 2, 8));           // 3: not taken, costs nothing extra
+        emit(BEQ(0, 0, 8));           // 4: taken
+        emit(ADDI(27, 0, -1));        // 5: skipped
+        emit(JAL(0, 8));              // 6: branch target
+        emit(ADDI(27, 0, -1));        // 7: skipped
+        emit(ADDI(29, 0, (cost_test + 11) * 4)); // 8: jump target
+        emit(JALR(0, 29, 0));         // 9
+        emit(ADDI(27, 0, -1));        // 10: skipped
+        emit(NOP());                  // 11: jalr target
+
         // Halt: jump to self
         halt_pc = n_inst * 4;
         emit(JAL(0, 0));
@@ -785,6 +817,7 @@ module tb_cpu;
         check(stalls_at_no_stall_pc,  0, "stalls: addi imm[4:0] = lw rd");
         check(stalls_at_one_stall_pc, 1, "stalls: real load-use");
         check(stalls_at_x0_stall_pc,  0, "stalls: x0 behind lw x0");
+        check(stalls_at_lui_stall_pc, 0, "stalls: lui imm[7:3] = lw rd");
         // Test 24
         check_mem(32'hCC, 32'hDEAD_BEEF, "wrong-path store behind jal");
         check_mem(32'hD0, 32'hDEAD_BEEF, "wrong-path store, second");
@@ -823,6 +856,12 @@ module tb_cpu;
         // Test 31
         check_mem(32'h14C, 32'h2, "branch target over a jalr in ID");
         check_mem(32'h150, 32'h2, "jump target over a jalr in ID");
+        // Test 32
+        check_cycles(0, 2,  2, "cycles: two forwarded operands");
+        check_cycles(3, 4,  1, "cycles: branch not taken");
+        check_cycles(4, 6,  4, "cycles: branch taken");
+        check_cycles(6, 8,  3, "cycles: jal");
+        check_cycles(9, 11, 3, "cycles: jalr");
     endtask
 
     // ==================================== Main ====================================

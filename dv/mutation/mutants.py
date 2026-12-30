@@ -574,4 +574,34 @@ MUTANTS = [
         misses={"arch": ONLY_CYCLES, "random": ONLY_CYCLES},
         sva="a_stall_needed",
     ),
+    dict(
+        id="m63_rs1_field_stalls",
+        desc="hazard unit: compares the rs1 field even if it is immediate bits (LUI, AUIPC, JAL): false load-use stalls",
+        edits=[(CPU, "((id_ex_rd_addr == rs1_addr) ||", "((id_ex_rd_addr == if_id_instruction[19:15]) ||")],
+        expect="killed", killer="[FAIL] stalls: lui imm[7:3] = lw rd", kind="pipeline",
+        misses={"arch": ONLY_CYCLES, "random": ONLY_CYCLES},
+        sva="a_stall_needed",
+    ),
+    dict(
+        id="m64_slow_redirect",
+        desc="one stall too many after every jump and taken branch",
+        edits=[(CPU, "assign pc_plus4 = pc + 32'd4;",
+                "assign pc_plus4 = pc + 32'd4;\n"
+                "    logic flush_q; always_ff @(posedge clk) flush_q <= !reset && flush;"),
+               (CPU, "assign stall = id_ex_valid && id_ex_mem_read_enable &&",
+                "assign stall = flush_q || id_ex_valid && id_ex_mem_read_enable &&")],
+        expect="killed", killer="[FAIL] cycles: branch taken", kind="pipeline",
+        misses={"arch": ONLY_CYCLES, "random": ONLY_CYCLES},
+        sva="a_redirect_cost",
+    ),
+    dict(
+        # Without !jump_taken_ex a JAL would stall too and hit the illegal bin stall_jump, which is not the point
+        id="m65_stall_for_alu",
+        desc="hazard unit: stalls for every result, not only for loads, so forwarding from EX/MEM saves nothing",
+        edits=[(CPU, "id_ex_valid && id_ex_mem_read_enable &&",
+                "id_ex_valid && id_ex_reg_write_enable && !jump_taken_ex &&")],
+        expect="killed", killer="[FAIL] cycles: two forwarded operands", kind="pipeline",
+        misses={"arch": ONLY_CYCLES, "random": ONLY_CYCLES},
+        sva="a_bubble_reason",
+    ),
 ]

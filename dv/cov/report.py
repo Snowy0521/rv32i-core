@@ -28,6 +28,8 @@ MISSES = {
         "cg_control.control.branch_jump": "no jump directly behind a taken branch",
         "cg_control.control.stall": "no load is followed directly by an instruction that uses it",
         "cg_control.control.stall_branch": "the same",
+        "cg_no_stall.rs1_field.hit": "no load is followed directly by immediate bits equal to its rd",
+        "cg_no_stall.rs2_field.hit": "the same",
         "cg_forward.rs1_x_rs2.mem_wb_x_mem_wb": "no instruction reads one register twice two cycles after its write",
     },
     "random": {

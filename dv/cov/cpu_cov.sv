@@ -22,7 +22,8 @@ module cpu_cov (
     input logic [6:0] opcode,
     input logic [31:0] instruction,
     input logic mem_wb_valid,         // the instruction in WB retires
-    input logic [31:0] mem_wb_instruction
+    input logic [31:0] mem_wb_instruction,
+    input logic [31:0] rd_data_wb     // the value it writes to rd
 );
     localparam logic [6:0] OP = 7'h33, OP_IMM = 7'h13, LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
                            JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F;
@@ -260,12 +261,81 @@ module cpu_cov (
         rs2: cross rs2_reader, rs2_writer;
     endgroup
 
+    // Does the instruction in WB have an rs1 / rs2? In the others these bits are immediate.
+    logic reads_rs1, reads_rs2;
+    assign reads_rs1 = wb_opcode inside {OP, OP_IMM, LOAD, STORE, BRANCH, JALR};
+    assign reads_rs2 = wb_opcode inside {OP, STORE, BRANCH};
+
+    // Both of the last two instructions wrote the register that this one reads, so EX/MEM and MEM/WB both match
+    // and the newer value must win. cg_depend only shows the nearest writer. x0 is never written.
+    function automatic logic written_twice(logic [4:0] r);
+        return r != 5'd0 && past_valid[1] && past_rd[1] == r && past_valid[2] && past_rd[2] == r;
+    endfunction
+
+    logic rs1_twice, rs2_twice;
+    always_comb begin
+        rs1_twice = reads_rs1 && written_twice(mem_wb_instruction[19:15]);
+        rs2_twice = reads_rs2 && written_twice(mem_wb_instruction[24:20]);
+    end
+
+    covergroup cg_priority;
+        rs1: coverpoint rs1_twice { bins both_stages = {1'b1}; }
+        rs2: coverpoint rs2_twice { bins both_stages = {1'b1}; }
+    endgroup
+
+    // One of the last two instructions had rd = x0 and this one reads x0: the discarded value must not be forwarded.
+    // Only counts if that value is not 0. Behind a NOP (addi x0, x0, 0) a wrong forward gives 0 too, and nobody sees it.
+    // past_rd == 0 is no use here: it also stands for a store or a branch, which have no rd.
+    logic [2:1] past_x0_write;
+    always_ff @(posedge clk) begin
+        if (reset) past_x0_write <= '0;
+        else past_x0_write <= {past_x0_write[1], mem_wb_valid && !(wb_opcode inside {STORE, BRANCH, FENCE}) &&
+                               mem_wb_instruction[11:7] == 5'd0 && rd_data_wb != 32'd0};
+    end
+
+    logic reads_x0_rs1, reads_x0_rs2;
+    assign reads_x0_rs1 = reads_rs1 && mem_wb_instruction[19:15] == 5'd0;
+    assign reads_x0_rs2 = reads_rs2 && mem_wb_instruction[24:20] == 5'd0;
+
+    covergroup cg_x0;
+        rs1: coverpoint past_x0_write iff (reads_x0_rs1) {
+            wildcard bins ex_mem = {2'b?1}; // written by the instruction before
+            wildcard bins mem_wb = {2'b1?}; // written by the one before that
+        }
+        rs2: coverpoint past_x0_write iff (reads_x0_rs2) {
+            wildcard bins ex_mem = {2'b?1};
+            wildcard bins mem_wb = {2'b1?};
+        }
+    endgroup
+
+    // Directly behind a load, with no bubble in between, and it only looks as if this instruction needs the loaded
+    // register: a stall here is one too many (a_stall_needed). It only costs a cycle, so Spike does not see it.
+    logic behind_load;
+    assign behind_load = past_valid[1] && past_opcode[1] == LOAD;
+
+    covergroup cg_no_stall;
+        // Immediate bits that happen to be the number of the loaded register
+        rs1_field: coverpoint behind_load && past_rd[1] != 5'd0 && !reads_rs1 && mem_wb_instruction[19:15] == past_rd[1] {
+            bins hit = {1'b1};
+        }
+        rs2_field: coverpoint behind_load && past_rd[1] != 5'd0 && !reads_rs2 && mem_wb_instruction[24:20] == past_rd[1] {
+            bins hit = {1'b1};
+        }
+        // A load to x0, then an instruction that reads x0
+        x0: coverpoint behind_load && past_rd[1] == 5'd0 && (reads_x0_rs1 || reads_x0_rs2) {
+            bins hit = {1'b1};
+        }
+    endgroup
+
     cg_control control_cov = new;
     cg_forward forward_cov = new;
     cg_branch  branch_cov  = new;
     cg_jalr    jalr_cov    = new;
     cg_instruction instruction_cov = new;
     cg_depend  depend_cov  = new;
+    cg_priority priority_cov = new;
+    cg_x0      x0_cov      = new;
+    cg_no_stall no_stall_cov = new;
     cg_flush   flush_cov   = new;
 
     task automatic sample_flush(input position_t position, input logic [6:0] op);
@@ -289,6 +359,9 @@ module cpu_cov (
             if (mem_wb_valid) begin
                 instruction_cov.sample();
                 depend_cov.sample();
+                priority_cov.sample();
+                x0_cov.sample();
+                no_stall_cov.sample();
             end
             if (branch_condition_met) begin
                 if (id_ex_valid) sample_flush(BRANCH_1, id_ex_opcode);

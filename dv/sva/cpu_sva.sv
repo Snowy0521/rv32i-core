@@ -39,9 +39,10 @@ module cpu_sva (
     // wb_rs1 / wb_rs2 are x0 if the instruction does not read rs1 / rs2: those bits are then something else.
     logic [6:0] wb_opcode;
     logic [4:0] wb_rd, wb_rs1, wb_rs2;
-    logic       wb_is_load;
+    logic       wb_is_load, wb_is_jump;
     assign wb_opcode  = mem_wb_instruction[6:0];
     assign wb_is_load = mem_wb_valid && wb_opcode == 7'b0000011;
+    assign wb_is_jump = mem_wb_valid && wb_opcode inside {7'b1101111, 7'b1100111}; // JAL, JALR
     assign wb_rd      = mem_wb_instruction[11:7]; // only used for loads
     assign wb_rs1     = wb_opcode inside {7'b0110011, 7'b0010011, 7'b0000011, 7'b0100011, 7'b1100011, 7'b1100111}
                         ? mem_wb_instruction[19:15] : 5'd0; // R-type, I-type, load, store, branch, JALR
@@ -93,6 +94,22 @@ module cpu_sva (
         jump_taken_ex && !branch_condition_met |=> !if_id_valid && !id_ex_valid && ex_mem_valid)
         else $error("jump, then valid in ID EX MEM = %b%b%b, not 001",
                     if_id_valid, id_ex_valid, ex_mem_valid);
+
+    // The four above say which cycles must be lost, the next two that no others are. A cycle too many gives the right
+    // results, so the comparison with Spike passes.
+    // The instruction at the target of a jump or taken branch is fetched one cycle after the flush and retires
+    // four cycles later: a jump loses 2 cycles, a taken branch 3, not more.
+    a_redirect_cost: assert property (@(posedge clk) disable iff (reset)
+        $past(flush, 5) |-> mem_wb_valid)
+        else $error("jump or taken branch, but nothing retires 5 cycles later: more than 2 or 3 cycles lost");
+
+    // An empty cycle in WB needs a reason: directly before it a load, a jump or a taken branch retired. Every other
+    // instruction must be followed by the next one at once, forwarding makes that possible.
+    // branch_condition_met is from MEM, one cycle before the branch is in WB.
+    a_bubble_reason: assert property (@(posedge clk) disable iff (reset)
+        $past(mem_wb_valid) && !mem_wb_valid |->
+        $past(wb_is_load) || $past(wb_is_jump) || $past(branch_condition_met, 2))
+        else $error("empty cycle in WB behind 0x%h, which is no load, jump or taken branch", $past(mem_wb_instruction));
 
     // x0 always reads 0, also right behind an instruction with rd = x0, whose result must not be forwarded.
     // Checked after forwarding: id_ex_rs1_data comes from the register file and is 0 even if forwarding is wrong.
