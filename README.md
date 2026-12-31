@@ -1,5 +1,7 @@
 # RISC-V 5-Stage Pipelined Core
 
+[![CI](https://github.com/Snowy0521/rv32i-core/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Snowy0521/rv32i-core/actions/workflows/ci.yml)
+
 A 5-stage pipelined RV32I core in Verilog, written from scratch, and its verification environment. [Spike](https://github.com/riscv-software-src/riscv-isa-sim) is the reference model: every retired instruction is compared.
 
 ![5-stage pipelined core](docs/schematics/cpu.svg)
@@ -43,7 +45,7 @@ make cov           # make sva, then functional coverage: which pipeline situatio
 make check         # everything, before a commit
 ```
 
-`make help` lists all targets.
+`make help` lists all targets. GitHub runs `make test` and `make mutate` on every push.
 
 ## Layout
 
