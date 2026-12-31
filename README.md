@@ -14,17 +14,17 @@ A 5-stage pipelined RV32I core in Verilog, written from scratch, and its verific
 
 | Check | Result |
 |---|---|
-| Directed tests, full core | 113 of 113 checks pass |
+| Directed tests, full core | 120 of 120 checks pass |
 | [riscv-arch-test](https://github.com/riscv-non-isa/riscv-arch-test), RV32I | 61 of 61 tests match Spike |
 | Random programs ([riscv-dv](https://github.com/chipsalliance/riscv-dv), UVM) | 64 of 64 programs match Spike (trace and final memory), about 196,000 instructions |
 
-**Mutation testing** measures how good the tests are: 65 bugs are injected into the RTL, one at a time.
+**Mutation testing** measures how good the tests are: 73 bugs are injected into the RTL, one at a time.
 
 | Tests | Injected bugs caught |
 |---|---|
-| Directed (`make mutate`) | 64 of 65 |
-| riscv-arch-test (`make arch-mutants`) | 40 of 65 |
-| Random programs (`make random-mutants`) | 58 of 65 |
+| Directed (`make mutate`) | 72 of 73 |
+| riscv-arch-test (`make arch-mutants`) | 48 of 73 |
+| Random programs (`make random-mutants`) | 64 of 73 |
 
 The one bug that no test catches does not change the behavior of the core (equivalent mutant). riscv-arch-test misses pipeline hazards such as a missing load-use stall. The directed and random tests catch all of these.
 

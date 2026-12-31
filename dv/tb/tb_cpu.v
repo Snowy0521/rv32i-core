@@ -6,7 +6,7 @@
 //   +events  print one line per forward / stall / flush
 //   +vcd     dump waveforms to tb_cpu.vcd
 module tb_cpu;
-    localparam int MAX_CYCLES = 1000; // Timeout in case the halt loop is never reached
+    localparam int MAX_CYCLES = 2000; // Timeout in case the halt loop is never reached
 
     logic clk = 0;
     logic reset = 1;
@@ -190,7 +190,7 @@ module tb_cpu;
     endtask
 
     // Test 32: the cycle in which each instruction retired, by its number in the program
-    int          retire_cycle [0:511];
+    int          retire_cycle [0:2047];
     int          cost_test;       // number of the first instruction of Test 32
 
     // Cycles from the retirement of instruction `from` to that of `to`, counted from the start of Test 32
@@ -253,6 +253,7 @@ module tb_cpu;
     logic [31:0] auipc_pc; // Address of the Test 18 AUIPC, for its result check
     logic [31:0] jalr_pc; // Address of the Test 12 JALR, for its return address check
     logic [31:0] saved_link; // Test 30: return address that the first instruction of a "function" stores
+    logic [31:0] same_reg_link; // Test 34: return address of a JALR with rd = rs1
     logic [31:0] loaded_target; // Test 29: jump target that the JALR gets from a load
     logic        halted = 0;
     logic        pc_escaped = 0; // A PC past halt_pc retired: stop early, but still run check_results
@@ -308,7 +309,7 @@ module tb_cpu;
                 end else if (uut.mem_wb_pc_plus4 == halt_pc + 4) halted = 1;
                 else begin
                     retired++;
-                    retire_cycle[uut.mem_wb_pc_plus4[10:2] - 1] = cycles;
+                    retire_cycle[uut.mem_wb_pc_plus4[12:2] - 1] = cycles;
                     if (uut.mem_wb_pc_plus4 <= last_retired_pc_plus4)
                         $fatal(1, "PC went backwards: retired pc=0x%h after pc=0x%h",
                                uut.mem_wb_pc_plus4 - 4, last_retired_pc_plus4 - 4);
@@ -693,6 +694,34 @@ module tb_cpu;
         emit(ADDI(27, 0, -1));        // 10: skipped
         emit(NOP());                  // 11: jalr target
 
+        // Test 33: address = base + signed offset. A negative offset that is not sign-extended is about 4 KB off.
+        emit(ADDI(29, 0, 'h160));
+        emit(SW(2, -12, 29));         // mem[0x154] = 2
+        emit(LW(11, -4, 29));         // x11 = mem[0x15C] = 0x33
+        emit(SW(11, 'h158, 0));       // mem[0x158] = 0x33
+        emit(NOP());                  // m44 loses the instruction behind a stall: not the address for Test 34, or it jumps back
+
+        // Test 34: register numbers
+        emit(ADDI(29, 0, (n_inst + 3) * 4));
+        same_reg_link = (n_inst + 1) * 4;
+        emit(JALR(29, 29, 0));        // jumps to the old x29 and writes the return address to the same register
+        emit(ADDI(27, 0, -1));        // skipped
+        emit(SW(29, 'h164, 0));       // jump target: mem[0x164] = return address
+        emit(SW(31, 'h168, 0));       // mem[0x168] = x31 = 13; without the top bit of rs2 it would be x15 = 6
+
+        // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
+        // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
+        // zeros in the program, which do nothing if they are executed.
+        emit(BEQ(0, 0, 'h808));
+        emit(NOP());                  // skipped
+        emit(SW(2, 'h16C, 0));        // wrong target
+        n_inst += 511;
+        emit(JAL(0, 'h808));          // branch target
+        emit(NOP());                  // skipped
+        emit(SW(2, 'h170, 0));        // wrong target
+        n_inst += 511;
+        emit(SW(2, 'h174, 0));        // jump target: mem[0x174] = 2
+
         // Halt: jump to self
         halt_pc = n_inst * 4;
         emit(JAL(0, 0));
@@ -710,6 +739,7 @@ module tb_cpu;
         uut.data_memory.mem['hCC/4] = 32'hDEAD_BEEF; // Test 24: must stay
         uut.data_memory.mem['hD0/4] = 32'hDEAD_BEEF;
         uut.data_memory.mem['h110/4] = 32'h114; // Test 29
+        uut.data_memory.mem['h15C/4] = 32'h33; // Test 33
         uut.data_memory.mem['h114/4] = 32'd29;
         uut.data_memory.mem['h11C/4] = 32'h120;
         uut.data_memory.mem['h600/4] = loaded_target;
@@ -862,6 +892,16 @@ module tb_cpu;
         check_cycles(4, 6,  4, "cycles: branch taken");
         check_cycles(6, 8,  3, "cycles: jal");
         check_cycles(9, 11, 3, "cycles: jalr");
+        // Test 33
+        check_mem(32'h154, 32'h2, "store with a negative offset");
+        check_mem(32'h158, 32'h33, "load with a negative offset");
+        // Test 34
+        check_mem(32'h164, same_reg_link, "jalr with rd = rs1");
+        check_mem(32'h168, 32'd13, "rs2 = x31");
+        // Test 35
+        check_mem(32'h16C, 32'h0, "branch target 2 KB away");
+        check_mem(32'h170, 32'h0, "jal target 2 KB away");
+        check_mem(32'h174, 32'h2, "far targets reached");
     endtask
 
     // ==================================== Main ====================================
