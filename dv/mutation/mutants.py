@@ -9,9 +9,10 @@ Fields:
   expect  "killed" or "survives"
   killer  for killed mutants: text that must appear in the test output, so that the mutant
           is caught by the check written for it, not by accident
-  note    for surviving mutants: why it is allowed to survive
+  note    for surviving mutants: why it is allowed to survive. ONLY_DECODE: make decode-mutants must find it
   misses  for mutants that `make test` kills but another suite does not: {suite: why}.
-          suite is "arch" (make arch-mutants) or "random" (make random-mutants)
+          suite is "arch" (make arch-mutants), "random" (make random-mutants) or "decode" (make decode-mutants, only
+          for mutants that change the decoder)
   sva     the assertion in dv/sva that must catch it in `make sva-mutants`. "a_x a_y": one of them; the mutant breaks
           both, and the program decides which one fires first
   kind    bug category from KINDS below; required for new mutants (number > KIND_REQUIRED_AFTER)
@@ -50,6 +51,9 @@ KINDS = {
 
 KIND_REQUIRED_AFTER = 38  # m1..m38 predate the kind field; add kind when touching them
 
+ONLY_DECODE = "only make decode finds it: it tries every encoding, the programs only some"
+REG_NUMBER = "only the number of a register that is read, which make decode does not look at"
+NOT_ALONE = "uses a signal from outside the decoder, so the decoder cannot be built alone"
 NO_CSR = "no CSR instructions in the programs"
 NO_TRAP = "no exceptions in the programs"
 NO_MISALIGNED = "no misaligned loads and stores in the programs"
@@ -261,6 +265,7 @@ MUTANTS = [
                 "assign rs1_addr = uses_rs1 ? if_id_instruction[19:15] : 5'd0;",
                 "assign rs1_addr = if_id_instruction[19:15];")],
         expect="killed", killer="[FAIL] mem[0x38] lui",
+        misses={"decode": REG_NUMBER},
     ),
     dict(
         id="m23_auipc_pc_plus4",
@@ -363,7 +368,7 @@ MUTANTS = [
                 "assign rs2_addr = uses_rs2 ? if_id_instruction[24:20] : 5'd0;",
                 "assign rs2_addr = if_id_instruction[24:20];")],
         expect="killed", killer="[FAIL] stalls: addi imm[4:0] = lw rd",
-        misses={"arch": ONLY_CYCLES, "random": ONLY_CYCLES},
+        misses={"decode": REG_NUMBER, "arch": ONLY_CYCLES, "random": ONLY_CYCLES},
         sva="a_stall_needed",
     ),
     dict(
@@ -670,6 +675,7 @@ MUTANTS = [
         edits=[(CPU, "uses_rs2 ? if_id_instruction[24:20] : 5'd0;",
                 "uses_rs2 ? {1'b0, if_id_instruction[23:20]} : 5'd0;")],
         expect="killed", killer="[FAIL] mem[0x168] rs2 = x31", kind="decode",
+        misses={"decode": REG_NUMBER},
     ),
     dict(
         id="m74_csr_set_clear",
@@ -723,7 +729,7 @@ MUTANTS = [
                (CPU, "imm = funct3[2] ? {27'b0, if_id_instruction[19:15]} : 32'b0;",
                 "imm = 32'b0;")],
         expect="killed", killer="[FAIL] mem[0x19c] csrrwi, new value", kind="operand",
-        misses={"arch": NO_CSR},
+        misses={"decode": REG_NUMBER, "arch": NO_CSR},
     ),
     dict(
         id="m79_no_stall_csr_rd",
@@ -1041,7 +1047,7 @@ MUTANTS = [
         edits=[(CPU, "csr_writes    = (funct3[1:0] == 2'b01) || (if_id_instruction[19:15] != 5'd0);",
                 "csr_writes    = (funct3[1:0] == 2'b01) || (funct3[2] ? if_id_instruction[19:15] != 5'd0 : rs1_data != 32'd0);")],
         expect="killed", killer="[FAIL] mem[0x2c4] mtval: csrrs mhartid, x27 = 0", kind="operand",
-        misses={"arch": NO_ILLEGAL},
+        misses={"decode": NOT_ALONE, "arch": NO_ILLEGAL},
     ),
     dict(
         id="m116_illegal_cause",
@@ -1201,5 +1207,55 @@ MUTANTS = [
                 "ex_mem_is_csr ? (ex_mem_rd_addr == rs1_field && !ex_mem_funct3[2] ? csr_operand : csr_rdata)")],
         expect="killed", killer="[FAIL] mem[0x408] csrrw with rd = rs1, register", kind="operand",
         misses={"arch": NO_CSR},
+    ),
+    # Illegal encodings right next to a legal one
+    dict(
+        id="m135_mcounteren",
+        desc="CSR 0x306, mcounteren, which the core does not have, is accepted",
+        edits=[(CPU, "12'hF14: csr_exists = 1'b1;",
+                "12'h306, 12'hF14: csr_exists = 1'b1;")],
+        expect="survives", note=ONLY_DECODE, kind="decode",
+    ),
+    dict(
+        id="m136_mcycle",
+        desc="CSR 0xB00, mcycle, which the core does not have, is accepted",
+        edits=[(CPU, "12'hF14: csr_exists = 1'b1;",
+                "12'hB00, 12'hF14: csr_exists = 1'b1;")],
+        expect="survives", note=ONLY_DECODE, kind="decode",
+    ),
+    dict(
+        id="m137_csr_top_bit",
+        desc="the top bit of the CSR number is ignored for mhartid: 0x714 is accepted",
+        edits=[(CPU, "12'hF14: csr_exists = 1'b1;",
+                "12'h714, 12'hF14: csr_exists = 1'b1;")],
+        expect="survives", note=ONLY_DECODE, kind="decode",
+    ),
+    dict(
+        id="m138_mret_rs1",
+        desc="MRET with an rs1 field that is not 0 is accepted",
+        edits=[(CPU, "(if_id_instruction == 32'h3020_0073)",
+                "((if_id_instruction & 32'hFFF0_7FFF) == 32'h3020_0073)")],
+        expect="survives", note=ONLY_DECODE, kind="decode",
+    ),
+    dict(
+        id="m139_ecall_rs1",
+        desc="ECALL with an rs1 field that is not 0 is an ECALL, not an illegal instruction",
+        edits=[(CPU, "(if_id_instruction == 32'h0000_0073)",
+                "((if_id_instruction & 32'hFFF0_7FFF) == 32'h0000_0073)")],
+        expect="survives", note=ONLY_DECODE, kind="decode",
+    ),
+    dict(
+        id="m140_dret",
+        desc="DRET, the return from debug mode, which the core does not have, is executed as MRET",
+        edits=[(CPU, "(if_id_instruction == 32'h3020_0073)",
+                "(if_id_instruction == 32'h3020_0073) || (if_id_instruction == 32'h7B20_0073)")],
+        expect="survives", note=ONLY_DECODE, kind="decode",
+    ),
+    dict(
+        id="m141_vector_opcode",
+        desc="the opcode of the vector instructions, 0x57, is accepted",
+        edits=[(CPU, "            default:       illegal = 1'b1;",
+                "            7'h57:         illegal = 1'b0;\n            default:       illegal = 1'b1;")],
+        expect="survives", note=ONLY_DECODE, kind="decode",
     ),
 ]

@@ -8,11 +8,12 @@ What has to be verified on this core, how it is checked, and what shows that the
 
 - *Test n*: a directed test in [`tb_cpu.v`](../dv/tb/tb_cpu.v), with expected values worked out by hand from the ISA manual.
 - *Spike*: every retired instruction (PC, encoding, register write, CSR write, memory address, store data) is compared with Spike, in `make compare`, `make arch-test` and `make random`. arch-test also compares the signature, and random the final memory.
+- *Decode*: [`make decode`](../dv/decode/run_decode.py) gives the decoder all 2^32 instruction words. The expected answers are a table of the legal instructions in [`decode_check.cpp`](../dv/decode/decode_check.cpp), written from the ISA manual.
 - `a_...`: an assertion in [`cpu_sva.sv`](../dv/sva/cpu_sva.sv).
 
 **Coverage** names the bins in [`cpu_cov.sv`](../dv/cov/cpu_cov.sv) that show the situation occurred.
 
-**Mutants** are the injected bugs in [`mutants.py`](../dv/mutation/mutants.py) that show the check works. `make mutate` fails if one is no longer caught.
+**Mutants** are the injected bugs in [`mutants.py`](../dv/mutation/mutants.py) that show the check works. `make mutate` fails if one is no longer caught, `make decode-mutants` if it changes the decoder.
 
 | Status | Meaning |
 |---|---|
@@ -24,10 +25,11 @@ What has to be verified on this core, how it is checked, and what shows that the
 
 ## Done when
 
-`make check` and `make sva-mutants` pass. That means:
+`make check`, `make sva-mutants` and `make decode-mutants` pass. That means:
 
 - all directed tests, arch-test and random programs pass, with no assertion failure
-- every mutant is caught by the directed check written for it, or is listed with a reason why it survives
+- all 2^32 instruction words are decoded right
+- every mutant is caught by the directed check written for it or by *Decode*, or is listed with a reason why it survives
 - every assertion still catches its mutants (`make sva-mutants`; `make check` alone would not notice an assertion that no longer works)
 - every bin is hit, and each suite hits all its bins except those listed with a reason in [`report.py`](../dv/cov/report.py)
 
@@ -102,11 +104,11 @@ The CSR instructions, ECALL, EBREAK, MRET and the exceptions for illegal instruc
 | CSR-1 | CSRRW, CSRRS, CSRRC and the immediate forms write the old value to rd and the new one to the CSR: replace, set bits, clear bits | Test 36; Test 56: rd = rs1 swaps the two; Spike | `cg_csr`: `form_x_csr` | m74, m75, m76, m78, m134 | Closed |
 | CSR-2 | CSRRS and CSRRC with rs1 = x0 (or immediate 0) only read | Test 41; Spike. The old value written back changes nothing, so both look at the write itself: the trace shows which instructions write a CSR | `cg_csr`: `no_write`, `zero_in_register` | m86, m87 | Closed |
 | CSR-3 | `mstatus` (MIE, MPIE; MPP is always 3), `mtvec` (direct mode only), `mepc` (bits 1:0 are 0), `mcause`, `mtval`, `mscratch`, `mhartid` (0) | Test 38: after reset, write all ones, then a different value in each; Spike, except for vectored `mtvec` | `cg_csr`: `csr`, `mhartid` | m77, m82, m83, m84 | Closed |
-| CSR-4 | A CSR that does not exist, or a write to the read-only `mhartid`, is an illegal instruction. Reading `mhartid` is not. CSRRS and CSRRC write if rs1 is not x0, even if it holds 0 | Tests 47, 48; Spike | `cg_illegal`: `no_csr`, `read_only`, `zero_in_register` | m111, m112, m113, m114, m115, m120 | Closed |
+| CSR-4 | A CSR that does not exist, or a write to the read-only `mhartid`, is an illegal instruction. Reading `mhartid` is not. CSRRS and CSRRC write if rs1 is not x0, even if it holds 0 | Decode; Tests 47, 48; Spike | `cg_illegal`: `no_csr`, `read_only`, `zero_in_register` | m111, m112, m113, m114, m115, m120, m135, m136, m137 | Closed |
 | CSR-5 | A CSR instruction or MRET directly behind a write to the same CSR gets the new value, without a stall | Tests 39, 41, 42, counting cycles; Spike | `cg_csr`: `behind_write`; `cg_trap`: `csr_age` | m81 | Closed |
 | CSR-6 | rd of a CSR instruction used by the next instruction: one stall, as behind a load | Test 39, counting cycles; also rs1 of a CSR instruction behind a load. `a_load_use`, `a_stall_needed`; Spike | `cg_depend`: reader `csr`; writers `csr_stall`, `csr_2`, `csr_3` | m79, m85 | Closed |
 | TRAP-1 | An exception goes to `mtvec` and sets `mepc` (address of the instruction itself), `mcause` and `mtval`, see the table below | ECALL, EBREAK: Tests 42, 43; illegal instruction: Test 47; misaligned load, store: Test 50, every width and position; Spike. Misaligned target: directed; Spike | `cg_trap`: `what`; `cg_misaligned`: `access`; misaligned target: none yet | m88, m89, m90, m116, m117, m121, m122, m123, m124, m125, m126 | Planned. All but the misaligned target: Closed |
-| ILL-1 | Every encoding outside RV32I, Zicsr and MRET is an illegal instruction: unknown opcode, funct3, funct7, other SYSTEM encodings, 16-bit instructions. It does not write rd, memory or a CSR and does not jump | Test 47: 30 encodings; `is_supported` in [`tb_firmware.v`](../dv/tb/tb_firmware.v): none may retire; `a_store_retires`, `a_csr_write_retires`, `a_redirect_cost`; Spike, except for FENCE.I, which Spike executes, and WFI, which stops it | `cg_illegal`: `reason` | m101 to m110, m118, m119 | Closed |
+| ILL-1 | Every encoding outside RV32I, Zicsr and MRET is an illegal instruction: unknown opcode, funct3, funct7, other SYSTEM encodings, 16-bit instructions. It does not write rd, memory or a CSR and does not jump | Decode: which ones are illegal. Test 47: 30 encodings, what happens then; `is_supported` in [`tb_firmware.v`](../dv/tb/tb_firmware.v): none may retire; `a_store_retires`, `a_csr_write_retires`, `a_redirect_cost`; Spike, except for FENCE.I, which Spike executes, and WFI, which stops it | `cg_illegal`: `reason` | m101 to m110, m118, m119, m138 to m141 | Closed |
 | TRAP-2 | An exception moves MIE to MPIE and clears MIE. MRET moves it back and goes to `mepc` | Test 42 with MIE 1, Test 43 with MIE 0; Tests 54, 55: the bit is written by the instruction directly in front; Spike | `cg_trap`: `what_x_enable`, `enable_changed` | m91, m92, m132, m133 | Closed |
 | TRAP-3 | Precise: everything older completes. The instruction itself and everything younger changes no register, memory or CSR | Tests 42, 43, 47, 50; `a_trap_flushes`, `a_mret_flushes`, `a_store_retires`; Spike and final memory | `cg_flush`: `trap_1`, `trap_2`, `trap_3` | m93, m94, m95, m96, m127, m128, m129 | Closed |
 | TRAP-4 | On the wrong path of a branch or jump, an illegal instruction, misaligned load or store, ECALL, MRET or CSR write has no effect | Tests 40, 46, 49, 52; `a_csr_write_retires`; Spike | `cg_flush`: `csr`, `trap`, `illegal_insn`; `cg_misaligned_flushed` | m80, m99, m100, m131 | Closed |

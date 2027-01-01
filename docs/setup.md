@@ -8,6 +8,7 @@
 | `make compare` | also [Spike](https://github.com/riscv-software-src/riscv-isa-sim), on `PATH` or in `~/tools/riscv/spike/bin/`, else `SPIKE=/path/to/spike` |
 | `make arch-test`, `arch-mutants` | also the riscv-arch-test checkout below |
 | `make random`, `random-mutants` | also `z3` 4.15.5 and the riscv-dv tools below |
+| `make decode`, `decode-mutants` | `verilator` 5 (tested with 5.053), a C++17 compiler |
 | `make sva`, `sva-mutants`, `cov` | all of the above, with Verilator 5 on `PATH` (tested with 5.053) |
 
 The versions below are the ones the results in the README are for.
