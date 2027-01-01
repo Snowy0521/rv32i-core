@@ -39,7 +39,7 @@ module csr_file(
             MCAUSE:   rdata = mcause;
             MTVAL:    rdata = mtval;
             MHARTID:  rdata = 32'b0;
-            default:  rdata = 32'b0; // does not exist: has to become an illegal instruction
+            default:  rdata = 32'b0; // does not exist: cpu.v makes it an illegal instruction, rd is not written
         endcase
     end
 

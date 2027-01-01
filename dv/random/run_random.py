@@ -70,7 +70,7 @@ RISCV_DV_REV = "29bc7a3"
 RISCV_DV_USED = ("files.f", "src", "test", "target/rv32i", "scripts/link.ld")
 
 DEFAULT_SEEDS = range(1, 9)
-MRET = 0x30200073
+ECALL, EBREAK, MRET = 0x00000073, 0x00100073, 0x30200073
 MEM_ADDR_BITS = 21     # 2 MB, enough for the data and stack sections of riscv-dv
 MAX_INSNS = 2000000    # Spike timeout, in instructions. Each exception uses up about 5000 of them, whatever it runs
 MIN_INSNS = 500        # a shorter run means that the generated program is broken
@@ -79,8 +79,8 @@ SHOW = 3               # failing seeds printed in detail
 GEN_OPTIONS = [
     "+UVM_TESTNAME=riscv_instr_base_test", "+UVM_VERBOSITY=UVM_LOW", "+num_of_tests=1", "+start_idx=0",
     "+instr_cnt=500", "+num_of_sub_program=0",
-    # RV32I without compressed instructions. CSR instructions, ECALL, EBREAK and MRET only come from user_extension/: the
-    # CSR instructions of riscv-dv itself use nothing but mscratch, and its bare mode has no exception handler.
+    # RV32I without compressed instructions. CSR and illegal instructions, ECALL, EBREAK and MRET only come from
+    # user_extension/: the CSR instructions of riscv-dv itself use nothing but mscratch, and its bare mode has no exception handler.
     "+bare_program_mode=1", "+boot_mode=m", "+disable_compressed_instr=1", "+no_csr_instr=1",
     "+no_ebreak=1", "+no_wfi=1", "+no_dret=1", "+no_fence=1",
 ]
@@ -104,10 +104,11 @@ VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module"
                   "-Wno-SYMRSVDWORD"]
 
 # Situations that the programs must contain, counted in the Spike trace. lu-: a load and right behind it an
-# instruction that uses the result, by what it uses it for. csr-use: the same behind a CSR instruction. trap: ECALL or EBREAK, which are not in the trace themselves. A total hid that some uses never happened.
+# instruction that uses the result, by what it uses it for. csr-use: the same behind a CSR instruction. A total hid that
+# some uses never happened. trap: ECALL or EBREAK. They and the illegal instructions are not in the trace themselves.
 SITUATIONS = ("lu-alu", "lu-ld-base", "lu-st-base", "lu-st-data", "lu-branch", "lu-jalr",
               "lu-csr", "csr-use", "br+jal", "br+jalr", "br+store", "br+load-use", "br+csr", "jump+store",
-              "trap", "mret")
+              "trap", "illegal", "mret")
 
 
 class Result(NamedTuple):
@@ -271,7 +272,7 @@ def count_situations(ref, image):
         if r.insn == MRET:
             counts["mret"] += 1
         elif following.pc != r.pc + 4 and opcode not in (0x63, 0x6F, 0x67):
-            counts["trap"] += 1
+            counts["trap" if image[(r.pc + 4 - MEM_BASE) // 4] in (ECALL, EBREAK) else "illegal"] += 1
         if opcode in (0x6F, 0x67):
             counts["jump+store"] += image[(r.pc + 4 - MEM_BASE) // 4] & 0x7F == 0x23
     return counts

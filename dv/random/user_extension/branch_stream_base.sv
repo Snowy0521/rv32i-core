@@ -156,10 +156,19 @@ class branch_stream_base extends riscv_rand_instr_stream;
     instr_list.push_back(instr);
   endfunction
 
+  // a: the register in the rs1 field
+  function void add_illegal(riscv_reg_t a, bit mhartid = 0);
+    illegal_word instr = illegal_word::type_id::create("illegal_word");
+    instr.pick(a, mhartid);
+    instr_list.push_back(instr);
+  endfunction
+
   // Needs a valid mtvec and mepc if it can be executed
   function void add_trap();
     riscv_instr_name_t names[3] = '{ECALL, EBREAK, MRET};
-    add_plain(names[$urandom_range(0, 2)]);
+    int i = $urandom_range(0, 4);
+    if (i < 3) add_plain(names[i]);
+    else add_illegal(riscv_reg_t'($urandom_range(0, 31)));
   endfunction
 
   // <form> <random rd>, <csr>, <rs1>

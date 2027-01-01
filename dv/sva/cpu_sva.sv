@@ -88,10 +88,13 @@ module cpu_sva (
     // The other direction of a_load_use: no stall that nobody needs. It only costs a cycle, so the results are
     // right and the comparison with Spike passes. An empty cycle in WB directly behind a load or CSR instruction can only be a
     // stall (a flush is at least one instruction further back) or an exception, which does not retire. Behind a stall
-    // the next one must read its rd.
+    // the next one must read its rd. If that one has an exception it does not retire, and nothing is said: an illegal
+    // instruction may have waited for a field that only looks like a register.
+    // Written with ?: because Verilator 5.053 never reports a failure if the right side of |=> is an || at the top.
     a_stall_needed: assert property (@(posedge clk) disable iff (reset)
         $past(wb_is_late) && !mem_wb_valid && !$past(trap_mem) |=>
-        mem_wb_valid && $past(wb_rd, 2) != 5'd0 && (wb_rs1 == $past(wb_rd, 2) || wb_rs2 == $past(wb_rd, 2)))
+        mem_wb_valid ? $past(wb_rd, 2) != 5'd0 && (wb_rs1 == $past(wb_rd, 2) || wb_rs2 == $past(wb_rd, 2))
+                     : $past(trap_mem))
         else $error("stall behind a load or CSR read of x%0d, but 0x%h does not read it", $past(wb_rd, 2), mem_wb_instruction);
 
     // A branch is decided in MEM, so the three instructions behind it (IF, ID, EX) are on the wrong path

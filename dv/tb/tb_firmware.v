@@ -53,8 +53,9 @@ module tb_firmware #(
 
     // Is this an RV32I instruction the core supports? Written from the encoding tables in the ISA
     // manual, not from the decoder in cpu.v: a check that reuses the decoder repeats its mistakes.
-    // ECALL and EBREAK are supported but must not retire: a_trap_flushes and the comparison with Spike check that. Not supported, so rejected: CSRs that do not exist, writes to mhartid, and every other
-    // extension. 16-bit instructions have insn[1:0] != 11, so they match no opcode here.
+    // ECALL and EBREAK are supported but must not retire: a_trap_flushes and the comparison with Spike check that.
+    // Not supported: CSRs that do not exist, writes to mhartid, and every other extension. 16-bit instructions have
+    // insn[1:0] != 11, so they match no opcode here.
     function automatic logic is_supported(input logic [31:0] insn);
         logic [2:0] funct3;
         logic [6:0] funct7;
@@ -177,11 +178,11 @@ module tb_firmware #(
                 $display("");
             end
 
-            // The core has no illegal-instruction trap: it would run mul as add and carry on.
+            // An illegal instruction has an exception and must not retire: without it mul would run as add.
             // Checked at retirement, because wrong-path fetches may be data or anything else.
             // !== also catches an X.
             if (uut.mem_wb_valid && is_supported(uut.mem_wb_instruction) !== 1'b1)
-                $fatal(1, "FAIL: %s, unsupported instruction 0x%h at PC 0x%h", firmware,
+                $fatal(1, "FAIL: %s, illegal instruction 0x%h retired at PC 0x%h", firmware,
                        uut.mem_wb_instruction, uut.mem_wb_pc_plus4 - 4);
 
             // The tohost store was seen in MEM last cycle and has now retired (and been traced): stop.

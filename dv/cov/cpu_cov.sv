@@ -12,6 +12,9 @@ module cpu_cov (
     input logic trap_mem,             // the instruction in MEM has an exception
     input logic mret_mem,             // there is an MRET in MEM
     input logic [31:0] ex_mem_instruction,
+    input logic [31:0] ex_mem_alu_result, // for an illegal CSR instruction: rs1
+    input logic [31:0] id_ex_instruction,
+    input logic [31:0] if_id_instruction,
     input logic id_ex_valid,          // there is an instruction in EX, not a bubble
     input logic [1:0] forward_a,      // where EX takes rs1 and rs2 from
     input logic [1:0] forward_b,
@@ -21,10 +24,8 @@ module cpu_cov (
     input logic [31:0] alu_b_fwd,
     input logic [31:0] id_ex_imm,     // the immediate of the instruction in EX
     input logic if_id_valid,          // there is an instruction in ID
-    input logic [6:0] id_ex_opcode,   // the instruction in EX, ID and IF
-    input logic [6:0] opcode,
-    input logic [2:0] funct3,         // of the instruction in ID
-    input logic [31:0] instruction,
+    input logic [6:0] id_ex_opcode,   // the instruction in EX
+    input logic [31:0] instruction,   // the instruction in IF
     input logic mem_wb_valid,         // the instruction in WB retires
     input logic [31:0] mem_wb_instruction,
     input logic [31:0] rd_data_wb,    // the value it writes to rd
@@ -34,7 +35,46 @@ module cpu_cov (
 );
     localparam logic [6:0] OP = 7'h33, OP_IMM = 7'h13, LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
                            JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F, SYSTEM = 7'h73,
-                           TRAP = 7'h7F; // no opcode: stands for ECALL, EBREAK and MRET, see kind()
+                           // no opcodes, see kind()
+                           TRAP = 7'h7F,    // ECALL, EBREAK and MRET
+                           ILLEGAL = 7'h7E;
+
+    // Why an encoding is illegal. Written from the ISA manual, not from the decoder in cpu.v.
+    typedef enum logic [3:0] {
+        LEGAL,
+        OTHER_OPCODE,   // also 16-bit instructions
+        LOAD_FUNCT3, STORE_FUNCT3, BRANCH_FUNCT3, JALR_FUNCT3, FENCE_FUNCT3,
+        SHIFT_FUNCT7,   // SLLI, SRLI, SRAI
+        OP_FUNCT7,      // register-register, mostly MUL and DIV
+        OTHER_SYSTEM,   // WFI, SRET, funct3 = 4 and so on
+        NO_CSR,         // the CSR does not exist
+        READ_ONLY_CSR   // a write to mhartid
+    } reason_t;
+
+    function automatic reason_t why_illegal(logic [31:0] insn);
+        logic [2:0] f3;
+        logic [6:0] f7;
+        f3 = insn[14:12];
+        f7 = insn[31:25];
+        case (insn[6:0])
+            LUI, AUIPC, JAL: return LEGAL;
+            JALR:    return f3 == 3'd0 ? LEGAL : JALR_FUNCT3;
+            FENCE:   return f3 == 3'd0 ? LEGAL : FENCE_FUNCT3;
+            BRANCH:  return f3 inside {3'd2, 3'd3} ? BRANCH_FUNCT3 : LEGAL;
+            LOAD:    return f3 inside {3'd3, 3'd6, 3'd7} ? LOAD_FUNCT3 : LEGAL;
+            STORE:   return f3 inside {3'd0, 3'd1, 3'd2} ? LEGAL : STORE_FUNCT3;
+            OP_IMM:  return f3 inside {3'd1, 3'd5} && f7 != 7'h00 && !(f3 == 3'd5 && f7 == 7'h20) ? SHIFT_FUNCT7 : LEGAL;
+            OP:      return f7 == 7'h00 || (f7 == 7'h20 && f3 inside {3'd0, 3'd5}) ? LEGAL : OP_FUNCT7;
+            SYSTEM: begin
+                if (f3[1:0] == 2'd0)
+                    return insn inside {32'h0000_0073, 32'h0010_0073, 32'h3020_0073} ? LEGAL : OTHER_SYSTEM;
+                if (insn[31:20] inside {12'h300, 12'h305, 12'h340, 12'h341, 12'h342, 12'h343}) return LEGAL;
+                if (insn[31:20] != 12'hF14) return NO_CSR;
+                return f3[1:0] == 2'd1 || insn[19:15] != 5'd0 ? READ_ONLY_CSR : LEGAL;
+            end
+            default: return OTHER_OPCODE;
+        endcase
+    endfunction
 
     // What wants to change the normal flow in this cycle. When two do, one must win.
     covergroup cg_control;
@@ -169,9 +209,10 @@ module cpu_cov (
         JUMP_1, JUMP_2,               // behind a jump in EX: ID, IF
         TRAP_1, TRAP_2, TRAP_3        // behind an exception or MRET in MEM: EX, ID, IF
     } position_t;
-    // ECALL, EBREAK and MRET have the opcode of the CSR instructions
-    function automatic logic [6:0] kind(logic [6:0] op, logic [2:0] f3);
-        return op == SYSTEM && f3 == 3'b000 ? TRAP : op;
+    // The opcode, but ECALL, EBREAK and MRET have the one of the CSR instructions, and an illegal instruction any
+    function automatic logic [6:0] kind(logic [31:0] insn);
+        if (why_illegal(insn) != LEGAL) return ILLEGAL;
+        return insn[6:0] == SYSTEM && insn[14:12] == 3'b000 ? TRAP : insn[6:0];
     endfunction
 
     position_t  flush_position;
@@ -193,6 +234,7 @@ module cpu_cov (
             bins jalr   = {JALR};
             bins csr    = {SYSTEM};
             bins trap   = {TRAP};
+            bins illegal_insn = {ILLEGAL};
         }
         position_x_flushed: cross position, flushed;
     endgroup
@@ -406,9 +448,14 @@ module cpu_cov (
     assign trap_csr_age = wb_csr_write && wb_csr == target_csr ? 2'd1
                         : past_csr_write[1] && past_csr[1] == target_csr ? 2'd2 : 2'd0;
 
+    reason_t reason;
+    logic [1:0] trap_what;
+    assign reason = why_illegal(ex_mem_instruction);
+    assign trap_what = reason != LEGAL ? 2'd3 : mret_mem ? 2'd2 : ex_mem_instruction[20] ? 2'd1 : 2'd0;
+
     covergroup cg_trap;
-        what: coverpoint ex_mem_instruction[31:20] {
-            bins ecall = {12'h000}; bins ebreak = {12'h001}; bins mret = {12'h302};
+        what: coverpoint trap_what {
+            bins ecall = {2'd0}; bins ebreak = {2'd1}; bins mret = {2'd2}; bins illegal_insn = {2'd3};
         }
         // What the younger instruction in EX wants. MEM must win
         against: coverpoint {stall, jump_taken_ex} {
@@ -423,6 +470,37 @@ module cpu_cov (
         }
     endgroup
 
+    // Illegal instructions, when their exception takes effect in MEM
+    logic [2:0] ex_mem_f3;
+    logic [4:0] ex_mem_rs1;
+    assign ex_mem_f3 = ex_mem_instruction[14:12];
+    assign ex_mem_rs1 = ex_mem_instruction[19:15];
+
+    covergroup cg_illegal;
+        reason: coverpoint reason {
+            bins opcode = {OTHER_OPCODE};
+            bins load = {LOAD_FUNCT3}; bins store = {STORE_FUNCT3}; bins branch = {BRANCH_FUNCT3};
+            bins jalr = {JALR_FUNCT3}; bins fence = {FENCE_FUNCT3};
+            bins shift = {SHIFT_FUNCT7}; bins op = {OP_FUNCT7};
+            bins system = {OTHER_SYSTEM}; bins no_csr = {NO_CSR}; bins read_only_csr = {READ_ONLY_CSR};
+        }
+        // A CSR that does not exist cannot even be read
+        no_csr: coverpoint ex_mem_f3[1] && ex_mem_rs1 == 5'd0 iff (reason == NO_CSR) {
+            bins write = {1'b0}; bins read = {1'b1};
+        }
+        // A read-only CSR can, so here the form decides
+        read_only: coverpoint ex_mem_f3 iff (reason == READ_ONLY_CSR) {
+            bins csrrw  = {3'b001}; bins csrrs  = {3'b010}; bins csrrc  = {3'b011};
+            bins csrrwi = {3'b101}; bins csrrsi = {3'b110}; bins csrrci = {3'b111};
+        }
+        // rs1 is not x0 but holds 0: still a write
+        zero_in_register: coverpoint ex_mem_f3 iff (reason == READ_ONLY_CSR && ex_mem_rs1 != 5'd0 && ex_mem_alu_result == 32'd0) {
+            bins csrrs = {3'b010}; bins csrrc = {3'b011};
+        }
+        // Directly behind a load, with a stall in between: it seemed to need the loaded register
+        behind_load: coverpoint !mem_wb_valid && past_valid[1] && past_opcode[1] == LOAD { bins stall = {1'b1}; }
+    endgroup
+
     cg_control control_cov = new;
     cg_forward forward_cov = new;
     cg_branch  branch_cov  = new;
@@ -434,6 +512,7 @@ module cpu_cov (
     cg_no_stall no_stall_cov = new;
     cg_csr     csr_cov     = new;
     cg_trap    trap_cov    = new;
+    cg_illegal illegal_cov = new;
     cg_flush   flush_cov   = new;
 
     task automatic sample_flush(input position_t position, input logic [6:0] op);
@@ -464,16 +543,17 @@ module cpu_cov (
             end
             if (trap_mem || mret_mem) begin
                 trap_cov.sample();
-                if (id_ex_valid) sample_flush(TRAP_1, kind(id_ex_opcode, id_ex_funct3));
-                if (if_id_valid) sample_flush(TRAP_2, kind(opcode, funct3));
-                sample_flush(TRAP_3, kind(instruction[6:0], instruction[14:12]));
+                if (trap_mem && reason != LEGAL) illegal_cov.sample();
+                if (id_ex_valid) sample_flush(TRAP_1, kind(id_ex_instruction));
+                if (if_id_valid) sample_flush(TRAP_2, kind(if_id_instruction));
+                sample_flush(TRAP_3, kind(instruction));
             end else if (branch_condition_met) begin
-                if (id_ex_valid) sample_flush(BRANCH_1, kind(id_ex_opcode, id_ex_funct3));
-                if (if_id_valid) sample_flush(BRANCH_2, kind(opcode, funct3));
-                sample_flush(BRANCH_3, kind(instruction[6:0], instruction[14:12]));
+                if (id_ex_valid) sample_flush(BRANCH_1, kind(id_ex_instruction));
+                if (if_id_valid) sample_flush(BRANCH_2, kind(if_id_instruction));
+                sample_flush(BRANCH_3, kind(instruction));
             end else if (jump_taken_ex) begin
-                if (if_id_valid) sample_flush(JUMP_1, kind(opcode, funct3));
-                sample_flush(JUMP_2, kind(instruction[6:0], instruction[14:12]));
+                if (if_id_valid) sample_flush(JUMP_1, kind(if_id_instruction));
+                sample_flush(JUMP_2, kind(instruction));
             end
         end
     end

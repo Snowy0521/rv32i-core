@@ -1,11 +1,13 @@
-// ECALL or EBREAK, its handler, and MRET back to the program.
+// An exception, its handler, and MRET back to the program.
 //
 //           la    base, region + n
 //           csrr. mstatus                    random interrupt enable
 //           la    h, handler
 //           csrrw r, mtvec, h
 //           <0-2 random instructions>        0: the exception must see the new mtvec
-//           ecall                            or: ebreak
+//           ecall                            or: ebreak, an illegal instruction, or a load and an illegal
+//                                            instruction with the loaded register in its rs1 field, or a
+//                                            write to mhartid, often with a register that holds 0
 //           <3 instructions>                 anything, see add_wrong_path; sometimes a load-use pair first
 //   handler:
 //           <1-3 random instructions>
@@ -19,7 +21,7 @@
 //           <random instruction>
 //
 // The handler is not a separate routine, so every exception can have its own and nothing has to be saved.
-// The instructions behind ecall and mret never execute: one that does writes a register, memory or a CSR, or jumps away.
+// The instructions behind the exception and mret never execute: one that does writes a register, memory or a CSR, or jumps away.
 class trap_stream extends branch_stream_base;
 
   `uvm_object_utils(trap_stream)
@@ -33,6 +35,7 @@ class trap_stream extends branch_stream_base;
     string return_to = {label, "_return"};
     riscv_csr_t saved[4] = '{MEPC, MCAUSE, MTVAL, MSTATUS};
     riscv_reg_t base, h, p;
+    riscv_instr andi;
     int handler_idx;
 
     instr_list.delete();
@@ -44,7 +47,19 @@ class trap_stream extends branch_stream_base;
     h = add_la(handler);
     add_csr_reg(CSRRW, MTVEC, h);
     add_random($urandom_range(0, 2));
-    add_plain($urandom_range(0, 1) ? ECALL : EBREAK);
+    case ($urandom_range(0, 6))
+      0: add_plain(ECALL);
+      1: add_plain(EBREAK);
+      2, 3: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
+      4: add_illegal(add_rand_load(base));
+      5, 6: begin
+        andi = riscv_instr::get_instr(ANDI);
+        `DV_CHECK_RANDOMIZE_WITH_FATAL(andi, !(rd inside {cfg.reserved_regs, reserved_rd, ZERO});)
+        andi.imm_str = $urandom_range(0, 3) == 0 ? "-1" : "0";
+        instr_list.push_back(andi);
+        add_illegal(andi.rd, .mhartid(1));
+      end
+    endcase
     add_behind(base, return_to);
 
     handler_idx = instr_list.size();

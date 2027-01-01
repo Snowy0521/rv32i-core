@@ -3,15 +3,16 @@
 //           la    base, region + n
 //           la    t2, target_2 - k
 //           la    t1, target_1               JALR only
-//           la    h, target_2               ECALL, EBREAK, MRET only: if the branch is not taken they execute,
+//           la    h, target_2               exceptions and MRET only: if the branch is not taken they execute,
 //           csrrw r, mtvec, h                and go to target_2
 //           csrrw r, mepc, h
 //           <0-2 random instructions>
 //           beq   r, r, target_1             or: jal, jalr. Half of the branches are always taken,
 //                                            the others are a random compare
 //           <3 instructions>                 each one a load, a store, a branch, JAL or JALR to target_2, a
-//                                            CSR instruction, ECALL, EBREAK or MRET (not behind a CSR instruction, which
-//                                            may change mtvec or mepc), or a random ALU instruction, LUI or AUIPC
+//                                            CSR instruction, ECALL, EBREAK, MRET or an illegal instruction (not behind
+//                                            a CSR instruction, which may change mtvec or mepc), or a random ALU
+//                                            instruction, LUI or AUIPC
 //   target_1:
 //           <1-3 random instructions>
 //   target_2:

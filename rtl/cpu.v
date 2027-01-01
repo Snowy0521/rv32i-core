@@ -16,6 +16,7 @@ module cpu #(
     parameter OPCODE_AUIPC  = 7'b0010111; // Add Upper Immediate to pc_jalr
     parameter OPCODE_R_TYPE = 7'b0110011; // R-type instructions
     parameter OPCODE_SYSTEM = 7'b1110011; // CSR instructions, ECALL, EBREAK, MRET
+    parameter OPCODE_FENCE  = 7'b0001111; // FENCE, does nothing
 
     // Signals used before the stage that drives them (declared first for strict SV tools)
     logic        trap_mem;      // the instruction in MEM has an exception
@@ -117,7 +118,7 @@ module cpu #(
         jump_taken_ex = 1'b0;
         jump_target_ex = 32'b0;
 
-        if (id_ex_valid) begin
+        if (id_ex_valid && !id_ex_exception) begin // an illegal JALR must not jump
             if(id_ex_opcode == OPCODE_JAL) begin
                 jump_taken_ex = 1'b1;
                 jump_target_ex = id_ex_pc + id_ex_imm;
@@ -219,7 +220,8 @@ module cpu #(
     logic        mem_write_enable; // Data memory write enable, control signal
     logic        branch;  // Branch signal
     logic        is_csr;  // CSRRW, CSRRS, CSRRC or an immediate form
-    logic        is_mret;
+    logic        is_ecall, is_ebreak, is_mret;
+    logic        illegal;     // not an instruction of this core
     logic        exception;   // the instruction in ID has an exception
     logic  [3:0] cause;
     logic  [1:0] alu_op; // ALU operation type
@@ -239,9 +241,41 @@ module cpu #(
     assign rs2_addr = uses_rs2 ? if_id_instruction[24:20] : 5'd0;
     assign funct7 = if_id_instruction[31:25];
     assign is_csr = (opcode == OPCODE_SYSTEM) && (funct3[1:0] != 2'b00);
+    assign is_ecall  = (if_id_instruction == 32'h0000_0073);
+    assign is_ebreak = (if_id_instruction == 32'h0010_0073);
     assign is_mret   = (if_id_instruction == 32'h3020_0073);
-    assign exception = (if_id_instruction == 32'h0000_0073) || (if_id_instruction == 32'h0010_0073); // ECALL, EBREAK
-    assign cause     = if_id_instruction[20] ? 4'd3 : 4'd11;
+    assign exception = illegal || is_ecall || is_ebreak;
+    assign cause     = illegal ? 4'd2 : is_ebreak ? 4'd3 : 4'd11;
+
+    // CSR access: illegal if the CSR does not exist, or if the instruction writes a read-only one
+    logic csr_exists, csr_read_only, csr_writes, csr_illegal;
+    always_comb begin
+        case (if_id_instruction[31:20])
+            12'h300, 12'h305, 12'h340, 12'h341, 12'h342, 12'h343, 12'hF14: csr_exists = 1'b1; // see csr_file.v
+            default: csr_exists = 1'b0;
+        endcase
+    end
+    assign csr_read_only = (if_id_instruction[31:30] == 2'b11); // the ISA puts this into the number of the CSR
+    assign csr_writes    = (funct3[1:0] == 2'b01) || (if_id_instruction[19:15] != 5'd0); // the number of rs1, as in csr_we
+    assign csr_illegal   = is_csr && (!csr_exists || (csr_read_only && csr_writes));
+
+    // Everything that is not in RV32I or Zicsr and is not MRET. Also 16-bit instructions: their two lowest bits are
+    // not 11, so they match no opcode. The bits of a bubble are 0, which is illegal too, but it is not valid.
+    always_comb begin
+        case (opcode)
+            OPCODE_LUI, OPCODE_AUIPC, OPCODE_JAL: illegal = 1'b0;
+            OPCODE_JALR, OPCODE_FENCE:            illegal = (funct3 != 3'b000);
+            OPCODE_BRANCH: illegal = (funct3[2:1] == 2'b01);
+            OPCODE_LOAD:   illegal = (funct3 == 3'b011) || (funct3 == 3'b110) || (funct3 == 3'b111);
+            OPCODE_STORE:  illegal = (funct3 > 3'b010);
+            OPCODE_ARITH:  illegal = (funct3 == 3'b001 && funct7 != 7'b0000000) ||                           // SLLI
+                                     (funct3 == 3'b101 && funct7 != 7'b0000000 && funct7 != 7'b0100000);     // SRLI, SRAI
+            OPCODE_R_TYPE: illegal = (funct7 != 7'b0000000) &&
+                                     !(funct7 == 7'b0100000 && (funct3 == 3'b000 || funct3 == 3'b101));      // SUB, SRA
+            OPCODE_SYSTEM: illegal = is_csr ? csr_illegal : !(is_ecall || is_ebreak || is_mret);
+            default:       illegal = 1'b1;
+        endcase
+    end
 
     // Immediate generation (I-type, S-type, B-type, U-type, J-type)
     always_comb begin
@@ -274,7 +308,7 @@ module cpu #(
         branch = 1'b0;
         alu_op = 2'b00;
 
-        if(if_id_valid) begin
+        if(if_id_valid && !illegal) begin // an illegal instruction only carries its exception to MEM
             case(opcode)
                 OPCODE_LOAD: begin // Load instructions
                     alu_src = 1'b1; // Immediate
@@ -405,7 +439,7 @@ module cpu #(
             id_ex_mem_write_enable <= mem_write_enable;
             id_ex_alu_op <= alu_op;
             id_ex_branch <= branch;
-            id_ex_is_csr <= is_csr && if_id_valid;
+            id_ex_is_csr <= is_csr && !illegal && if_id_valid;
             id_ex_is_mret <= is_mret && if_id_valid;
             id_ex_exception <= exception && if_id_valid;
             id_ex_cause <= cause;
@@ -649,6 +683,15 @@ module cpu #(
     // register that holds 0 they still write, which is illegal for a read-only CSR.
     assign csr_we = ex_mem_valid && ex_mem_is_csr && (ex_mem_funct3[1:0] == 2'b01 || rs1_field != 5'd0);
 
+    logic [31:0] trap_value; // for mtval
+    always_comb begin
+        case (ex_mem_cause)
+            4'd2:    trap_value = ex_mem_instruction; // illegal instruction: its encoding
+            4'd3:    trap_value = ex_mem_pc;          // EBREAK: its address
+            default: trap_value = 32'b0;              // ECALL
+        endcase
+    end
+
     csr_file csr_file_inst(
         .clk(clk),
         .reset(reset),
@@ -659,7 +702,7 @@ module cpu #(
         .trap(trap_mem),
         .trap_pc(ex_mem_pc),
         .trap_cause(ex_mem_cause),
-        .trap_value(ex_mem_cause == 4'd3 ? ex_mem_pc : 32'b0), // EBREAK: its address, ECALL: 0
+        .trap_value(trap_value),
         .mret(mret_mem),
         .trap_target(mtvec),
         .return_pc(mepc)

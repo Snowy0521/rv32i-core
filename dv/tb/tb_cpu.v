@@ -245,6 +245,63 @@ module tb_cpu;
         emit(SW(29, addr + 32, 0));
     endtask
 
+    // Test 47: encodings that are not in RV32I or Zicsr. Every one that could write a register writes x29
+    localparam int N_ILLEGAL = 30;
+    function automatic logic [31:0] illegal_insn(input int i);
+        case (i)
+            0:       return 32'h0000_0000;
+            1:       return 32'hFFFF_FFFF;
+            2:       return 32'h1234_0001;                     // two lowest bits not 11: a 16-bit instruction
+            3:       return 32'h0000_2E87;                     // flw x29, 0(x0)
+            4:       return r_type(7'b0000001, 2, 2, 3'b000, 29); // mul
+            5:       return r_type(7'b0100000, 2, 2, 3'b111, 29); // and with the funct7 of sub
+            6:       return {7'b0100000, 5'd1, 5'd2, 3'b001, 5'd29, 7'b0010011}; // slli with the funct7 of srai
+            7:       return {7'b0000001, 5'd1, 5'd2, 3'b101, 5'd29, 7'b0010011}; // srli by 33
+            8:       return load(3'b011, 29, 0, 0);            // ld
+            9:       return load(3'b110, 29, 0, 0);            // lwu
+            10:      return load(3'b111, 29, 0, 0);
+            11:      return store(3'b011, 2, 'h2DC, 0);        // sd
+            12:      return store(3'b111, 2, 'h2DC, 0);
+            13:      return b_type(3'b010, 0, 0, 8);
+            14:      return b_type(3'b011, 0, 0, 8);
+            15:      return {12'hFFC, 5'd0, 3'b001, 5'd29, 7'b1100111}; // jalr to -4 with funct3 = 1
+            16:      return 32'h0000_100F;                     // fence.i
+            17:      return CSR(3'b100, 29, MSCRATCH, 0);      // funct3 = 4, no CSR instruction
+            18:      return 32'h1050_0073;                     // wfi
+            19:      return 32'h1020_0073;                     // sret
+            20:      return MRET | 32'h0000_0E80;              // mret with rd = x29
+            21:      return ECALL | 32'h0000_0E80;             // ecall with rd = x29
+            22:      return CSR(CSRRS, 29, 12'h123, 0);        // no such CSR, only read
+            23:      return CSR(CSRRW, 29, 12'h123, 2);        // and written
+            24:      return CSR(CSRRW, 29, MHARTID, 0);        // mhartid is read-only. CSRRW always writes
+            25:      return CSR(CSRRS, 29, MHARTID, 27);       // CSRRS and CSRRC write if rs1 is not x0. x27 is 0:
+            26:      return CSR(CSRRC, 29, MHARTID, 27);       // the number counts, not the value
+            27:      return CSR(CSRRWI, 29, MHARTID, 0);
+            28:      return CSR(CSRRSI, 29, MHARTID, 1);
+            default: return CSR(CSRRCI, 29, MHARTID, 1);
+        endcase
+    endfunction
+    function automatic string illegal_name(input int i);
+        case (i)
+            0: return "all zeros";            1: return "all ones";           2: return "16-bit instruction";
+            3: return "flw";                  4: return "mul";                5: return "and, funct7";
+            6: return "slli, funct7";         7: return "srli, funct7";       8: return "ld";
+            9: return "lwu";                 10: return "load, funct3 7";    11: return "sd";
+            12: return "store, funct3 7";    13: return "branch, funct3 2";  14: return "branch, funct3 3";
+            15: return "jalr, funct3 1";     16: return "fence.i";           17: return "system, funct3 4";
+            18: return "wfi";                19: return "sret";              20: return "mret with rd";
+            21: return "ecall with rd";      22: return "no such csr, read"; 23: return "no such csr, write";
+            24: return "csrrw mhartid, x0";  25: return "csrrs mhartid, x27 = 0";
+            26: return "csrrc mhartid, x27 = 0"; 27: return "csrrwi mhartid, 0";
+            28: return "csrrsi mhartid, 1";  default: return "csrrci mhartid, 1";
+        endcase
+    endfunction
+    int illegal_inst [0:N_ILLEGAL-1];
+    int illegal_causes; // how many of them had mcause 2
+    int illegal_jumps = 0;     // cycles in which the PC was the target of the illegal jalr
+    int lost_csr_writes = 0;   // CSR writes of an instruction that did not retire
+    int mhartid_test; // number of the first instruction of Test 48
+
     task automatic check(input logic [31:0] actual, expected, input string name);
         if (actual === expected) begin
             $display("[PASS] %-36s 0x%h", name, actual);
@@ -366,6 +423,8 @@ module tb_cpu;
             if (uut.stall && uut.if_id_pc == x0_stall_pc)  stalls_at_x0_stall_pc++;
             if (uut.stall && uut.if_id_pc == lui_stall_pc) stalls_at_lui_stall_pc++;
             if (uut.flush) flush_cycles++;
+            if (uut.pc == 32'hFFFF_FFFC) illegal_jumps++;
+            if (wb_csr_we && !uut.mem_wb_valid) lost_csr_writes++;
             if (uut.mem_wb_valid) begin
                 // RV32I without C: every retired PC is 4-byte aligned
                 if (uut.mem_wb_pc_plus4[1:0] != 2'b00)
@@ -911,6 +970,41 @@ module tb_cpu;
         emit(SW(29, 'h254, 0));
         emit_save(MEPC, 'h258);
 
+        // Test 47: illegal instructions. Each has its own handler, one instruction further down
+        emit(CSR(CSRRWI, 0, MSCRATCH, 5));
+        emit(ADDI(29, 0, 1));
+        for (int i = 0; i < N_ILLEGAL; i++) begin
+            emit_la(11, 3);
+            emit(CSR(CSRRW, 0, MTVEC, 11));
+            illegal_inst[i] = n_inst;
+            emit(illegal_insn(i));
+            emit(ADDI(29, 29, 1));    // must do nothing
+            emit_save(MTVAL, 'h260 + 4 * i); // handler
+            emit_save(MCAUSE, 'h300 + 4 * i);
+        end
+        emit_save(MEPC, 'h2E4);
+        emit(SW(29, 'h2E8, 0));
+        emit_save(MSCRATCH, 'h2EC);
+
+        // Test 48: these only read mhartid, which is legal
+        mhartid_test = n_inst;
+        emit(CSR(CSRRS,  29, MHARTID, 0));
+        emit(CSR(CSRRC,  29, MHARTID, 0));
+        emit(CSR(CSRRSI, 29, MHARTID, 0));
+        emit(CSR(CSRRCI, 29, MHARTID, 0));
+
+        // Test 49: illegal instructions on the wrong path of a branch and a jump, in every position, do nothing
+        emit(ADDI(29, 0, 1));
+        emit_la(11, 10);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        emit(BEQ(0, 0, 16));
+        repeat (3) emit(CSR(CSRRW, 29, 12'h123, 2));
+        emit(ADDI(29, 29, 1));        // x29 = 2
+        emit(JAL(0, 12));
+        repeat (2) emit(CSR(CSRRW, 29, 12'h123, 2));
+        emit(ADDI(29, 29, 1));        // x29 = 3
+        emit(SW(29, 'h2F0, 0));       // handler: whoever gets here too early has a smaller x29
+
         // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
         // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
         // zeros in the program, which do nothing if they are executed.
@@ -945,6 +1039,7 @@ module tb_cpu;
         uut.data_memory.mem['h114/4] = 32'd29;
         uut.data_memory.mem['h11C/4] = 32'h120;
         uut.data_memory.mem['h600/4] = loaded_target;
+        uut.data_memory.mem['h2DC/4] = 32'hDEAD_BEEF; // Test 47: must stay
     endtask
 
     task automatic check_results();
@@ -1171,6 +1266,24 @@ module tb_cpu;
         check_mem(32'h248, 32'h1, "jump behind ecall");
         check_mem(32'h250, 32'h1, "load-use stall behind ecall");
         check_mem(32'h254, 32'h4, "ecall, ebreak, mret on the wrong path");
+        // Test 47
+        illegal_causes = 0;
+        for (int i = 0; i < N_ILLEGAL; i++) begin
+            check_mem('h260 + 4 * i, illegal_insn(i), {"mtval: ", illegal_name(i)});
+            if (uut.data_memory.mem['h300/4 + i] === 32'd2) illegal_causes++;
+        end
+        check(illegal_causes, N_ILLEGAL, "illegal instructions with mcause 2");
+        check_mem(32'h2DC, 32'hDEAD_BEEF, "illegal store writes nothing");
+        check_mem(32'h2E4, illegal_inst[N_ILLEGAL-1] * 4, "illegal instruction: mepc is its own address");
+        check_mem(32'h2E8, 32'h1, "illegal instructions write no rd, younger does nothing");
+        check_mem(32'h2EC, 32'h5, "illegal instructions write no csr");
+        check(illegal_jumps, 0, "illegal jalr does not change the pc");
+        check(lost_csr_writes, 0, "csr writes without a retiring instruction");
+        // Test 48
+        for (int i = 0; i < 4; i++)
+            check(32'(retire_cycle[mhartid_test + i] != 0), 1, "mhartid, only read: legal");
+        // Test 49
+        check_mem(32'h2F0, 32'h3, "illegal instructions on the wrong path");
         // Test 35
         check_mem(32'h16C, 32'h0, "branch target 2 KB away");
         check_mem(32'h170, 32'h0, "jal target 2 KB away");
@@ -1186,6 +1299,8 @@ module tb_cpu;
         load_program();
         $display("[INFO] Loaded %0d instructions, halt at PC 0x%h", n_inst, halt_pc);
 
+        // One more cycle of reset with the program in memory: the first instruction is fetched but must not be executed
+        @(posedge clk);
         @(negedge clk);
         reset = 0;
 
