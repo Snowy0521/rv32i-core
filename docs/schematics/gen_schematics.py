@@ -228,6 +228,10 @@ def csr_file():
     s.wire([(530, 455), (530, 355), (545, 355)])
     s.box(545, 312, 90, 58, ["write", "decode"], kind="ctrl")
 
+    # Written by the hardware
+    s.wire([(20, 410), (545, 410)], "trap_mem, mret_mem", kind="ctrl")
+    s.box(545, 382, 130, 56, ["exception, MRET", "mepc, mcause, mtval,", "MPIE, MIE; wins over we"], kind="ctrl", size=9)
+
     # Registers: data on the bus at x = 650, one enable each from x = 665
     regs = [("mstatus", "300", "MPIE, MIE; MPP = 3"), ("mtvec", "305", "[31:2], low bits 0"),
             ("mscratch", "340", "[31:0]"), ("mepc", "341", "[31:2], low bits 0"),
@@ -254,6 +258,8 @@ def csr_file():
     s.wire([(rx, ry), (1220, ry)], "csr_rdata (old value)", at=(1072, ry - 5))
     s.text(1072, ry + 15, "-> MEM/WB -> rd,", size=10, anchor="start", color="#555")
     s.text(1072, ry + 28, "like load data", size=10, anchor="start", color="#555")
+    s.text(1072, 130, "mtvec -> PC (exception)", size=10, anchor="start", color="#555")
+    s.text(1072, 146, "mepc -> PC (MRET)", size=10, anchor="start", color="#555")
     s.dot(1055, ry)
     s.wire([(1055, ry), (1055, 510), (170, 510), (170, 208)], "old value back to CSRRS / CSRRC", at=(440, 505),
            arrow=False)
@@ -271,14 +277,14 @@ def csr_file():
 def cpu():
     s = Svg(1500, 780, "cpu (rtl/cpu.v)",
             "5-stage pipeline with EX/MEM and MEM/WB forwarding, load-use stall, "
-            "jumps resolved in EX and branches resolved in MEM")
+            "jumps resolved in EX, branches and exceptions in MEM")
     stages = [("IF", 20, 330), ("ID", 375, 640), ("EX", 685, 980), ("MEM", 1025, 1210), ("WB", 1255, 1480)]
     for label, x0, x1 in stages:
         s.text((x0 + x1) / 2, 72, label, size=14, weight="bold", color="#555")
     bars = [("IF/ID", 340, "flush: clear", "stall: hold"),
             ("ID/EX", 650, "flush or stall:", "bubble"),
-            ("EX/MEM", 990, "branch taken:", "bubble"),
-            ("MEM/WB", 1220, "", "")]
+            ("EX/MEM", 990, "branch taken, exception", "or MRET: bubble"),
+            ("MEM/WB", 1220, "exception:", "bubble")]
     for label, x, n1, n2 in bars:
         s.box(x, 80, 25, 480, [], kind="pipe")
         s.text(x + 12.5, 95, label, size=9, weight="bold")
@@ -286,12 +292,11 @@ def cpu():
         s.text(x + 30, 587, n2, size=9, anchor="start", color="#b33a3a")
 
     # IF
-    nx, ny = s.mux(125, 250, 28, 120, [(270, "1"), (295, "2"), (320, "3"), (345, "4")],
-                   sel="priority 1 > 2 > 3 > 4")
-    s.stub(125, 270, "ex_mem_pc_branch")
-    s.stub(125, 295, "jump_target_ex")
-    s.stub(125, 320, "pc (stall)")
-    s.stub(125, 345, "pc_plus4")
+    inputs = ["mtvec (exception)", "mepc (MRET)", "ex_mem_pc_branch", "jump_target_ex", "pc (stall)", "pc_plus4"]
+    nx, ny = s.mux(125, 230, 28, 160, [(252 + 23 * i, str(i + 1)) for i in range(len(inputs))],
+                   sel="first one that applies")
+    for i, name in enumerate(inputs):
+        s.stub(125, 252 + 23 * i, name)
     s.wire([(nx, ny), (170, ny)])
     s.box(170, 285, 40, 50, ["PC"], kind="seq")
     s.clock(190, 335)
@@ -368,7 +373,7 @@ def cpu():
     s.wire([(1180, 290), (1194, 290)])
     s.dot(1055, 300)
     s.wire([(1055, 300), (1055, 420), (1070, 420)])
-    s.box(1070, 390, 110, 70, ["CSRs", "read and write,", "see csr_file"], kind="seq", size=10)
+    s.box(1070, 390, 110, 70, ["CSRs", "exceptions, MRET,", "see csr_file"], kind="seq", size=10)
     s.wire([(1180, 425), (1187, 425), (1187, 320), (1194, 320)])
     mx, my = s.mux(1194, 275, 16, 60, [(290, "0"), (320, "1")], sel="is_csr")
     s.wire([(mx, my), (1220, my)])

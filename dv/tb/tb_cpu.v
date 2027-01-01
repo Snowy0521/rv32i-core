@@ -96,6 +96,8 @@ module tb_cpu;
         return {csr, src, form, rd, 7'b1110011};
     endfunction
 
+    localparam logic [31:0] ECALL = 32'h0000_0073, EBREAK = 32'h0010_0073, MRET = 32'h3020_0073;
+
     // The CSRs that can be written, numbered for the loops in Test 38
     function automatic logic [11:0] writable_csr(input int i);
         case (i)
@@ -200,6 +202,49 @@ module tb_cpu;
         n_inst++;
     endtask
 
+    // rd = address of an instruction behind this pair, with `distance` instructions in between
+    task automatic emit_la(input logic [4:0] rd, input int distance);
+        emit(AUIPC(rd, 0));
+        emit(ADDI(rd, rd, 4 * (distance + 2)));
+    endtask
+
+    // Store a CSR
+    task automatic emit_save(input logic [11:0] csr, input int addr);
+        emit(CSR(CSRRS, 11, csr, 0));
+        emit(SW(11, addr, 0));
+    endtask
+
+    // Tests 42 and 43: an exception and its handler. The handler is further down, so that no PC goes backwards.
+    int trap_inst [0:1], mret_inst [0:1];
+    task automatic emit_trap(input int n, input logic [31:0] inst, input int addr);
+        emit(CSR(CSRRWI, 0, MSCRATCH, 5));
+        emit_la(11, 7);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        emit(ADDI(11, 0, 7));
+        emit(ADDI(29, 0, 1));         // directly in front of it: must complete
+        trap_inst[n] = n_inst;
+        emit(inst);
+        emit(SW(2, addr, 0));         // EX, ID and IF when the exception takes effect: must do nothing
+        emit(CSR(CSRRWI, 0, MSCRATCH, 6));
+        emit(ADDI(29, 29, 1));
+        emit(SW(11, addr + 4, 0));    // handler, 4 instructions behind it
+        emit_save(MEPC, addr + 8);
+        emit_save(MCAUSE, addr + 12);
+        emit_save(MTVAL, addr + 16);
+        emit_save(MSTATUS, addr + 20);
+        emit_la(11, 5);
+        emit(CSR(CSRRW, 0, MEPC, 11)); // directly in front of MRET, which must see it
+        mret_inst[n] = n_inst;
+        emit(MRET);
+        emit(SW(2, addr, 0));         // must do nothing either
+        emit(CSR(CSRRWI, 0, MSCRATCH, 7));
+        emit(ADDI(29, 29, 1));
+        emit(NOP());                  // returns here
+        emit_save(MSTATUS, addr + 24);
+        emit_save(MSCRATCH, addr + 28);
+        emit(SW(29, addr + 32, 0));
+    endtask
+
     task automatic check(input logic [31:0] actual, expected, input string name);
         if (actual === expected) begin
             $display("[PASS] %-36s 0x%h", name, actual);
@@ -283,7 +328,7 @@ module tb_cpu;
     logic [31:0] same_reg_link; // Test 34: return address of a JALR with rd = rs1
     logic [31:0] loaded_target; // Test 29: jump target that the JALR gets from a load
     logic        halted = 0;
-    logic        pc_escaped = 0; // A PC past halt_pc retired: stop early, but still run check_results
+    logic        pc_escaped = 0; // A PC past halt_pc or backwards retired: stop early, but still run check_results
     int          retired = 0; // Instructions that reached WB, excluding the halt jump
     // Every jump and branch in the test program goes forward, so retired PCs must strictly increase.
     // This catches a wrong jump backwards (e.g. to 0, which would silently rerun the program).
@@ -333,14 +378,16 @@ module tb_cpu;
                              uut.mem_wb_pc_plus4 - 4, halt_pc);
                     test_failed++;
                     pc_escaped = 1;
+                end else if (uut.mem_wb_pc_plus4 <= last_retired_pc_plus4) begin
+                    $display("[FAIL] PC went backwards: retired pc=0x%h after pc=0x%h",
+                             uut.mem_wb_pc_plus4 - 4, last_retired_pc_plus4 - 4);
+                    test_failed++;
+                    pc_escaped = 1;
                 end else if (uut.mem_wb_pc_plus4 == halt_pc + 4) halted = 1;
                 else begin
                     retired++;
                     retire_cycle[uut.mem_wb_pc_plus4[12:2] - 1] = cycles;
                     wrote_csr[uut.mem_wb_pc_plus4[12:2] - 1] = wb_csr_we;
-                    if (uut.mem_wb_pc_plus4 <= last_retired_pc_plus4)
-                        $fatal(1, "PC went backwards: retired pc=0x%h after pc=0x%h",
-                               uut.mem_wb_pc_plus4 - 4, last_retired_pc_plus4 - 4);
                     last_retired_pc_plus4 = uut.mem_wb_pc_plus4;
                 end
             end
@@ -818,6 +865,52 @@ module tb_cpu;
         emit(CSR(CSRRS,  29, MSCRATCH, 0));  // 8: two cycles behind the write of 0, the old value was 5
         emit(SW(29, 'h1FC, 0));              // mem[0x1FC] = 0
 
+        // Tests 42 and 43: ECALL with interrupts on, EBREAK with interrupts off
+        emit(CSR(CSRRWI, 0, MSTATUS, 8));
+        emit_trap(0, ECALL, 'h200);
+        emit(CSR(CSRRW, 0, MSTATUS, 0));
+        emit_trap(1, EBREAK, 'h224);
+
+        // Test 44: a jump directly behind an exception. Both want the PC, and the older one must win
+        emit_la(11, 4);
+        emit(CSR(CSRRW, 0, MTVEC, 11)); // directly in front of ECALL, which must see it
+        emit(ECALL);
+        emit(JAL(29, 12));            // must not go anywhere and not write x29
+        emit(NOP());
+        emit(SW(29, 'h248, 0));       // handler: x29 is still 1
+        emit(NOP());
+        emit(SW(2, 'h24C, 0));        // target of the jump, comes by anyway
+
+        // Test 45: a load-use pair directly behind an exception. The stall must not hold the PC
+        emit_la(11, 5);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        emit(ECALL);
+        emit(LW(29, 'h15C, 0));
+        emit(ADD(29, 29, 29));
+        emit(ADDI(29, 29, 1));        // in IF: a PC that is held stays here
+        emit(SW(29, 'h250, 0));       // handler: x29 is still 1
+
+        // Test 46: ECALL, EBREAK and MRET on the wrong path of a branch and a jump, in every position, do nothing
+        emit_la(11, 15);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        emit(CSR(CSRRW, 0, MEPC, 11));
+        emit(BEQ(0, 0, 16));
+        emit(ECALL);
+        emit(MRET);
+        emit(EBREAK);
+        emit(ADDI(29, 29, 1));        // x29 = 2
+        emit(BEQ(0, 0, 12));
+        emit(MRET);
+        emit(ECALL);
+        emit(ADDI(29, 29, 1));        // x29 = 3
+        emit(JAL(0, 12));
+        emit(ECALL);
+        emit(MRET);
+        emit(ADDI(29, 29, 1));        // x29 = 4
+        emit(NOP());                  // handler: whoever gets here too early has a smaller x29
+        emit(SW(29, 'h254, 0));
+        emit_save(MEPC, 'h258);
+
         // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
         // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
         // zeros in the program, which do nothing if they are executed.
@@ -1057,6 +1150,27 @@ module tb_cpu;
         check(32'(wrote_csr[csr_we_test + 5]), 1, "csrrc with a register that is 0 writes");
         check(32'(wrote_csr[csr_we_test + 6]), 1, "csrrwi with 0 writes");
         check(32'(wrote_csr[csr_we_test + 7]), 0, "nop writes no csr");
+        // Tests 42 and 43
+        for (int i = 0; i < 2; i++) begin
+            string name;
+            name = i == 0 ? "ecall" : "ebreak";
+            check_mem('h200 + 36 * i, 32'h0, {name, ", mret: stores behind them do nothing"});
+            check_mem('h204 + 36 * i, 32'h7, {name, " goes to mtvec"});
+            check_mem('h208 + 36 * i, trap_inst[i] * 4, {name, ": mepc is its own address"});
+            check_mem('h20C + 36 * i, i == 0 ? 11 : 3, {name, ": mcause"});
+            check_mem('h210 + 36 * i, i == 0 ? 0 : trap_inst[i] * 4, {name, ": mtval"});
+            check_mem('h214 + 36 * i, i == 0 ? 32'h1880 : 32'h1800, {name, ": mstatus, mie to mpie"});
+            check_mem('h218 + 36 * i, i == 0 ? 32'h1888 : 32'h1880, {name, ": mstatus behind mret, mpie to mie"});
+            check_mem('h21C + 36 * i, 32'h5, {name, ", mret: csr writes behind them do nothing"});
+            check_mem('h220 + 36 * i, 32'h1, {name, ", mret: older completes, younger does nothing"});
+            check(retire_cycle[trap_inst[i]], 0, {name, " does not retire"});
+            check_cycles(trap_inst[i], -1, 4, 5, {"cycles: ", name, ", 4 empty"});
+            check_cycles(mret_inst[i], 0, 4, 4, "cycles: mret, 3 empty");
+        end
+        // Tests 44 to 46
+        check_mem(32'h248, 32'h1, "jump behind ecall");
+        check_mem(32'h250, 32'h1, "load-use stall behind ecall");
+        check_mem(32'h254, 32'h4, "ecall, ebreak, mret on the wrong path");
         // Test 35
         check_mem(32'h16C, 32'h0, "branch target 2 KB away");
         check_mem(32'h170, 32'h0, "jal target 2 KB away");

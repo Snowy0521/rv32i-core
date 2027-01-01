@@ -6,7 +6,18 @@ module csr_file(
     input  [11:0] addr,
     input         we,
     input  [31:0] wdata,
-    output logic [31:0] rdata // the value before this write
+    output logic [31:0] rdata, // the value before this write
+
+    // Written by the hardware. Also from MEM, and an exception wins over a CSR write of the same instruction.
+    input         trap,        // the instruction in MEM has an exception
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  [31:0] trap_pc,     // its address, the two lowest bits are always 0
+    /* verilator lint_on UNUSEDSIGNAL */
+    input   [3:0] trap_cause,
+    input  [31:0] trap_value,
+    input         mret,        // there is an MRET in MEM
+    output [31:0] trap_target, // mtvec: where an exception goes
+    output [31:0] return_pc    // mepc: where MRET goes
 );
     localparam logic [11:0] MSTATUS  = 12'h300, MTVEC  = 12'h305, MSCRATCH = 12'h340, MEPC = 12'h341,
                             MCAUSE   = 12'h342, MTVAL  = 12'h343, MHARTID  = 12'hF14;
@@ -15,6 +26,9 @@ module csr_file(
     logic [31:2] mtvec;      // direct mode only, so the two mode bits are always 0
     logic [31:2] mepc;       // instructions are 4-byte aligned
     logic [31:0] mscratch, mcause, mtval;
+
+    assign trap_target = {mtvec, 2'b0};
+    assign return_pc   = {mepc, 2'b0};
 
     always_comb begin
         case (addr)
@@ -38,6 +52,15 @@ module csr_file(
             mepc     <= 30'b0;
             mcause   <= 32'b0;
             mtval    <= 32'b0;
+        end else if (trap) begin
+            mepc   <= trap_pc[31:2];
+            mcause <= {28'b0, trap_cause};
+            mtval  <= trap_value;
+            mpie   <= mie;  // keep the interrupt enable for MRET
+            mie    <= 1'b0; // no interrupts in the handler
+        end else if (mret) begin
+            mie    <= mpie;
+            mpie   <= 1'b1; // the ISA says 1
         end else if (we) begin
             case (addr)
                 MSTATUS: begin

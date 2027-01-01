@@ -9,9 +9,11 @@ module cpu_sva (
 
     // Pipeline control
     input logic        stall,                   // the instruction in ID needs the load or CSR instruction in EX and waits
-    input logic        flush,                   // a jump or taken branch throws IF and ID away
+    input logic        flush,                   // a jump, taken branch, exception or MRET throws IF and ID away
     input logic        jump_taken_ex,           // there is a jump in EX
     input logic        branch_condition_met,    // the branch in MEM is taken
+    input logic        trap_mem,                // the instruction in MEM has an exception
+    input logic        mret_mem,                // there is an MRET in MEM
 
     // Pipeline registers. valid: a real instruction, not a bubble
     input logic [31:0] pc,
@@ -85,9 +87,10 @@ module cpu_sva (
 
     // The other direction of a_load_use: no stall that nobody needs. It only costs a cycle, so the results are
     // right and the comparison with Spike passes. An empty cycle in WB directly behind a load or CSR instruction can only be a
-    // stall (a flush is at least one instruction further back), so the next one must read its rd.
+    // stall (a flush is at least one instruction further back) or an exception, which does not retire. Behind a stall
+    // the next one must read its rd.
     a_stall_needed: assert property (@(posedge clk) disable iff (reset)
-        $past(wb_is_late) && !mem_wb_valid |=>
+        $past(wb_is_late) && !mem_wb_valid && !$past(trap_mem) |=>
         mem_wb_valid && $past(wb_rd, 2) != 5'd0 && (wb_rs1 == $past(wb_rd, 2) || wb_rs2 == $past(wb_rd, 2)))
         else $error("stall behind a load or CSR read of x%0d, but 0x%h does not read it", $past(wb_rd, 2), mem_wb_instruction);
 
@@ -99,28 +102,31 @@ module cpu_sva (
                     if_id_valid, id_ex_valid, ex_mem_valid, mem_wb_valid);
 
     // A jump is decided in EX, so only the two instructions behind it (IF, ID) become bubbles; the jump goes
-    // on to MEM. Not if a branch in MEM is taken: then the jump itself is on the wrong path. Nothing is said
+    // on to MEM. Not if MEM changes the PC too: then the jump itself is on the wrong path. Nothing is said
     // about WB: the instruction in front of the jump may be a bubble or not.
     a_jump_flushes: assert property (@(posedge clk) disable iff (reset)
-        jump_taken_ex && !branch_condition_met |=> !if_id_valid && !id_ex_valid && ex_mem_valid)
+        jump_taken_ex && !(branch_condition_met || trap_mem || mret_mem) |=> !if_id_valid && !id_ex_valid && ex_mem_valid)
         else $error("jump, then valid in ID EX MEM = %b%b%b, not 001",
                     if_id_valid, id_ex_valid, ex_mem_valid);
 
     // The four above say which cycles must be lost, the next two that no others are. A cycle too many gives the right
     // results, so the comparison with Spike passes.
     // The instruction at the target of a jump or taken branch is fetched one cycle after the flush and retires
-    // four cycles later: a jump loses 2 cycles, a taken branch 3, not more.
+    // four cycles later: a jump loses 2 cycles, a taken branch 3, not more. MRET is like a branch, and an exception too,
+    // but its own cycle is empty as well. Unless the instruction at the target has an exception itself.
     a_redirect_cost: assert property (@(posedge clk) disable iff (reset)
-        $past(flush, 5) |-> mem_wb_valid)
-        else $error("jump or taken branch, but nothing retires 5 cycles later: more than 2 or 3 cycles lost");
+        $past(flush, 5) |-> mem_wb_valid || $past(trap_mem))
+        else $error("jump, taken branch, exception or MRET, but nothing retires 5 cycles later: too many cycles lost");
 
-    // An empty cycle in WB needs a reason: directly before it a load, CSR instruction, jump or taken branch retired. Every other
+    // An empty cycle in WB needs a reason: directly before it a load, CSR instruction, jump, taken branch or
+    // MRET retired, or the cycle belongs to an instruction with an exception. Every other
     // instruction must be followed by the next one at once, forwarding makes that possible.
-    // branch_condition_met is from MEM, one cycle before the branch is in WB.
+    // branch_condition_met, trap_mem and mret_mem are from MEM, one cycle before the instruction would be in WB.
     a_bubble_reason: assert property (@(posedge clk) disable iff (reset)
         $past(mem_wb_valid) && !mem_wb_valid |->
-        $past(wb_is_late) || $past(wb_is_jump) || $past(branch_condition_met, 2))
-        else $error("empty cycle in WB behind 0x%h, which is no load, CSR instruction, jump or taken branch", $past(mem_wb_instruction));
+        $past(wb_is_late) || $past(wb_is_jump) || $past(branch_condition_met || mret_mem, 2) ||
+        $past(trap_mem))
+        else $error("empty cycle in WB behind 0x%h, which is no load, CSR instruction, jump, taken branch or MRET", $past(mem_wb_instruction));
 
     // x0 always reads 0, also right behind an instruction with rd = x0, whose result must not be forwarded.
     // Checked after forwarding: id_ex_rs1_data comes from the register file and is 0 even if forwarding is wrong.

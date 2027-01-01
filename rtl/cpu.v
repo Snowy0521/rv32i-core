@@ -15,9 +15,12 @@ module cpu #(
     parameter OPCODE_LUI    = 7'b0110111; // Less Immediate Upper Immediate
     parameter OPCODE_AUIPC  = 7'b0010111; // Add Upper Immediate to pc_jalr
     parameter OPCODE_R_TYPE = 7'b0110011; // R-type instructions
-    parameter OPCODE_SYSTEM = 7'b1110011; // CSR instructions
+    parameter OPCODE_SYSTEM = 7'b1110011; // CSR instructions, ECALL, EBREAK, MRET
 
     // Signals used before the stage that drives them (declared first for strict SV tools)
+    logic        trap_mem;      // the instruction in MEM has an exception
+    logic        mret_mem;      // there is an MRET in MEM
+    logic [31:0] mtvec, mepc;   // where they go
     logic        stall; // Stall signal (hazard detection unit)
     logic [31:0] alu_a, alu_b; // ALU inputs
     logic [1:0]  forward_a, forward_b; // Forwarding control signals
@@ -47,6 +50,9 @@ module cpu #(
     logic  [1:0] id_ex_alu_op;
     logic        id_ex_branch;
     logic        id_ex_is_csr;
+    logic        id_ex_is_mret;
+    logic        id_ex_exception; // found in an earlier stage, takes effect in MEM
+    logic  [3:0] id_ex_cause;     // which one, as in mcause
     logic  [2:0] id_ex_funct3;
     logic  [6:0] id_ex_funct7; // For distinguishing ADD/SUB
     logic  [6:0] id_ex_opcode;
@@ -66,6 +72,10 @@ module cpu #(
     logic        ex_mem_zero;
     logic        ex_mem_branch;
     logic        ex_mem_is_csr;
+    logic        ex_mem_is_mret;
+    logic        ex_mem_exception;
+    logic  [3:0] ex_mem_cause;
+    logic [31:0] ex_mem_pc;
     logic        ex_mem_mem_read_enable;
     logic        ex_mem_mem_write_enable;
     logic        ex_mem_mem_to_reg;
@@ -135,12 +145,16 @@ module cpu #(
         end
     end
 
-    assign flush = jump_taken_ex || branch_condition_met;
+    assign flush = jump_taken_ex || branch_condition_met || trap_mem || mret_mem;
 
     // PC logic
     // A taken branch in MEM is older than a jump in EX, so it wins (the jump is on the wrong path)
     always_comb begin
-        if (branch_condition_met) begin
+        if (trap_mem) begin
+            pc_next = mtvec;
+        end else if (mret_mem) begin
+            pc_next = mepc;
+        end else if (branch_condition_met) begin
             pc_next = ex_mem_pc_branch;
         end else if (jump_taken_ex) begin
             pc_next = jump_target_ex;
@@ -205,6 +219,9 @@ module cpu #(
     logic        mem_write_enable; // Data memory write enable, control signal
     logic        branch;  // Branch signal
     logic        is_csr;  // CSRRW, CSRRS, CSRRC or an immediate form
+    logic        is_mret;
+    logic        exception;   // the instruction in ID has an exception
+    logic  [3:0] cause;
     logic  [1:0] alu_op; // ALU operation type
 
     // Instruction decode
@@ -222,6 +239,9 @@ module cpu #(
     assign rs2_addr = uses_rs2 ? if_id_instruction[24:20] : 5'd0;
     assign funct7 = if_id_instruction[31:25];
     assign is_csr = (opcode == OPCODE_SYSTEM) && (funct3[1:0] != 2'b00);
+    assign is_mret   = (if_id_instruction == 32'h3020_0073);
+    assign exception = (if_id_instruction == 32'h0000_0073) || (if_id_instruction == 32'h0010_0073); // ECALL, EBREAK
+    assign cause     = if_id_instruction[20] ? 4'd3 : 4'd11;
 
     // Immediate generation (I-type, S-type, B-type, U-type, J-type)
     always_comb begin
@@ -348,6 +368,8 @@ module cpu #(
             id_ex_alu_op <= 2'b00;
             id_ex_branch <= 1'b0;
             id_ex_is_csr <= 1'b0;
+            id_ex_is_mret <= 1'b0;
+            id_ex_exception <= 1'b0;
             id_ex_reg_write_enable <= 1'b0;
         end else if (stall || flush) begin
             id_ex_valid <= 1'b0;
@@ -358,6 +380,8 @@ module cpu #(
             id_ex_alu_op <= 2'b00;
             id_ex_branch <= 1'b0;
             id_ex_is_csr <= 1'b0;
+            id_ex_is_mret <= 1'b0;
+            id_ex_exception <= 1'b0;
             id_ex_reg_write_enable <= 1'b0;
         end else begin
             id_ex_pc <= if_id_pc;
@@ -382,6 +406,9 @@ module cpu #(
             id_ex_alu_op <= alu_op;
             id_ex_branch <= branch;
             id_ex_is_csr <= is_csr && if_id_valid;
+            id_ex_is_mret <= is_mret && if_id_valid;
+            id_ex_exception <= exception && if_id_valid;
+            id_ex_cause <= cause;
             id_ex_reg_write_enable <= reg_write_enable;
         end
     end
@@ -453,16 +480,20 @@ module cpu #(
             ex_mem_valid <= 1'b0;
             ex_mem_branch <= 1'b0;
             ex_mem_is_csr <= 1'b0;
+            ex_mem_is_mret <= 1'b0;
+            ex_mem_exception <= 1'b0;
             ex_mem_mem_read_enable <= 1'b0;
             ex_mem_mem_write_enable <= 1'b0;
             ex_mem_mem_to_reg <= 1'b0;
             ex_mem_opcode <= 7'b0000000;
             ex_mem_reg_write_enable <= 1'b0;
-        end else if (branch_condition_met) begin
-            // Taken branch in MEM: the instruction in EX is on the wrong path, insert a bubble
+        end else if (branch_condition_met || trap_mem || mret_mem) begin
+            // Taken branch, exception or MRET in MEM: the instruction in EX is on the wrong path, insert a bubble
             ex_mem_valid <= 1'b0;
             ex_mem_branch <= 1'b0;
             ex_mem_is_csr <= 1'b0;
+            ex_mem_is_mret <= 1'b0;
+            ex_mem_exception <= 1'b0;
             ex_mem_mem_read_enable <= 1'b0;
             ex_mem_mem_write_enable <= 1'b0;
             ex_mem_reg_write_enable <= 1'b0;
@@ -478,6 +509,10 @@ module cpu #(
             ex_mem_valid <= id_ex_valid;
             ex_mem_branch <= id_ex_branch;
             ex_mem_is_csr <= id_ex_is_csr;
+            ex_mem_is_mret <= id_ex_is_mret;
+            ex_mem_exception <= id_ex_exception;
+            ex_mem_cause <= id_ex_cause;
+            ex_mem_pc <= id_ex_pc;
             ex_mem_mem_read_enable <= id_ex_mem_read_enable;
             ex_mem_mem_write_enable <= id_ex_mem_write_enable;
             ex_mem_mem_to_reg <= id_ex_mem_to_reg;
@@ -620,8 +655,20 @@ module cpu #(
         .addr(ex_mem_instruction[31:20]),
         .we(csr_we),
         .wdata(csr_wdata),
-        .rdata(csr_rdata)
+        .rdata(csr_rdata),
+        .trap(trap_mem),
+        .trap_pc(ex_mem_pc),
+        .trap_cause(ex_mem_cause),
+        .trap_value(ex_mem_cause == 4'd3 ? ex_mem_pc : 32'b0), // EBREAK: its address, ECALL: 0
+        .mret(mret_mem),
+        .trap_target(mtvec),
+        .return_pc(mepc)
     );
+
+    // Exceptions take effect in MEM: every branch in front is decided by now, and nothing behind it has written
+    // memory or a CSR yet. The marks came with the instruction and are gone if it was flushed.
+    assign trap_mem = ex_mem_valid && ex_mem_exception;
+    assign mret_mem = ex_mem_valid && ex_mem_is_mret;
 
     // MEM/WB Pipeline Register Update
     always_ff @(posedge clk) begin
@@ -648,7 +695,7 @@ module cpu #(
             mem_wb_instruction <= ex_mem_instruction;
             mem_wb_rs2_data <= ex_mem_rs2_data;
             mem_wb_mem_write_enable <= ex_mem_mem_write_enable;
-            mem_wb_valid <= ex_mem_valid;
+            mem_wb_valid <= ex_mem_valid && !trap_mem; // an instruction with an exception does not retire
         end
     end
 

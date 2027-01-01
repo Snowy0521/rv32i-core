@@ -156,10 +156,9 @@ def run_mutants(args, results):
                 dut = []  # nothing retired
             at = ct.first_mismatch(dut, ref)
             if at is not None:
-                return f"{test}, instruction {at}"
-            if cosim.read_signature(sig, len(ref_sig), "DUT") != ref_sig:
-                return f"{test}, signature"
-        return None
+                yield f"{test}, instruction {at}"
+            elif cosim.read_signature(sig, len(ref_sig), "DUT") != ref_sig:
+                yield f"{test}, signature"
 
     return cosim_mutants.run("arch", f"{len(results)} arch tests", find, WORK / "mutants",
                              MEM_ADDR_BITS, os.cpu_count() or 1, args.sim.name)

@@ -12,8 +12,8 @@ from mutants import MUTANTS
 
 
 def run(suite, name, find, work_dir, mem_addr_bits, jobs, sim_name):
-    """Build the core with each mutant and call find(sim, work), which runs the programs and returns
-    where the first one goes wrong, or None. Prints the table.
+    """Build the core with each mutant and call find(sim, work), which runs the programs and yields
+    where each one goes wrong. Prints the table.
 
     suite: key in the `misses` field of a mutant. name: what the programs are called in the summary.
     sim_name: tb_firmware.vvp or tb_firmware.sva, see cosim.build_tb. With assertions, a mutant with an `sva` field must be
@@ -21,6 +21,9 @@ def run(suite, name, find, work_dir, mem_addr_bits, jobs, sim_name):
     Returns True if exactly the mutants with a known reason are missed.
     """
     rm.check_list(MUTANTS)
+
+    def must_fire(m):
+        return sim_name.endswith(".sva") and "sva" in m
 
     def run_one(m):
         work = work_dir / m["id"]
@@ -31,7 +34,13 @@ def run(suite, name, find, work_dir, mem_addr_bits, jobs, sim_name):
         try:
             rm.apply_edits(work, m["edits"])
             cosim.build_tb(work / sim_name, mem_addr_bits, work / "rtl")
-            return find(work / sim_name, work), None
+            found = None
+            for where in find(work / sim_name, work):
+                found = found or where
+                # An assertion may need another program: a wrong address can stop the simulation one cycle before it
+                if not must_fire(m):
+                    break
+            return found, None
         except cosim.AssertionFired as e:
             return str(e), None
         except (cosim.RunError, ValueError, OSError) as e:
@@ -43,9 +52,8 @@ def run(suite, name, find, work_dir, mem_addr_bits, jobs, sim_name):
     print(f"\n{'mutant':<28}found by")
     count, errors, unexplained, stale, silent = 0, [], [], [], []
     for m, (found, error) in zip(MUTANTS, outcomes):
-        must_fire = sim_name.endswith(".sva") and "sva" in m
         reason = m.get("misses", {}).get(suite) or (m["note"] if m["expect"] == "survives" else None)
-        if must_fire:
+        if must_fire(m):
             reason = None  # `misses` is about the comparison with Spike; an assertion also sees time (m37)
         if error:
             errors.append(m["id"])
@@ -59,7 +67,7 @@ def run(suite, name, find, work_dir, mem_addr_bits, jobs, sim_name):
             text = f"NOT FOUND: {reason or m['desc']}"
             if not reason:
                 unexplained.append(m["id"])
-        if must_fire and f"assertion {m['sva']}:" not in text:
+        if must_fire(m) and f"assertion {m['sva']}:" not in text:
             silent.append(m["id"])
         print(f"{m['id']:<28}{text}")
 

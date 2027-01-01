@@ -112,16 +112,4 @@ class csr_stream extends branch_stream_base;
     return instr.rd;
   endfunction
 
-  // A random register-register instruction that reads a as rs1 or rs2
-  function void add_alu(riscv_reg_t a);
-    riscv_instr_name_t names[$] = {ADD, SUB, XOR, OR, AND, SLT, SLTU, SLL, SRL, SRA};
-    riscv_instr instr = riscv_instr::get_rand_instr(.include_instr(names));
-    bit swap = $urandom_range(0, 1);
-    `DV_CHECK_RANDOMIZE_WITH_FATAL(instr,
-      if (swap) rs2 == a; else rs1 == a;
-      !(rd inside {cfg.reserved_regs, reserved_rd});
-    )
-    instr_list.push_back(instr);
-  endfunction
-
 endclass

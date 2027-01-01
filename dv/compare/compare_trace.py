@@ -7,6 +7,8 @@
 Every retired instruction must match in PC, encoding, rd and its value, the CSR it writes and the
 new value, memory address and store data. Values are compared as numbers; the access width is part of the encoding.
 
+An instruction with an exception is in neither trace.
+
 Two parts of the Spike log have no counterpart in the DUT trace and are cut off:
   - the boot ROM, which runs before the first instruction at --start;
   - everything after the first non-zero store to tohost: Spike polls tohost only every few
@@ -29,6 +31,7 @@ LINE = re.compile(
     r"0x(?P<pc>[0-9a-f]+) \(0x(?P<insn>[0-9a-f]+)\)"
     r"(?:\s+x(?P<rd>\d+)\s+0x(?P<rd_val>[0-9a-f]+))?"               # register write
     r"(?:\s+c(?P<csr>\d+)_\w+ 0x(?P<csr_val>[0-9a-f]+))?"            # CSR write: number, new value
+    r"(?: c784_mstatush 0x0+ c1957_tcontrol 0x0+)?"                 # Spike only, MRET: CSRs that the core does not have
     r"(?:\s+mem 0x(?P<addr>[0-9a-f]+)(?: 0x(?P<data>[0-9a-f]+))?)?"  # load: address; store: + data
     r"\s*"
 )

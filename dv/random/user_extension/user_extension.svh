@@ -5,3 +5,4 @@
 `include "loaded_value_stream.sv"
 `include "wrong_path_stream.sv"
 `include "csr_stream.sv"
+`include "trap_stream.sv"

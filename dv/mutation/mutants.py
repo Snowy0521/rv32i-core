@@ -50,6 +50,7 @@ KINDS = {
 KIND_REQUIRED_AFTER = 38  # m1..m38 predate the kind field; add kind when touching them
 
 NO_CSR = "no CSR instructions in the programs"
+NO_TRAP = "no exceptions in the programs"
 CSR_FILE = "rtl/csr_file.v"
 CPU = "rtl/cpu.v"
 ALU = "rtl/alu.v"
@@ -206,10 +207,10 @@ MUTANTS = [
         id="m17_no_branch_bubble",
         desc="taken branch does not turn the instruction in EX into a bubble (a real bug, fixed)",
         edits=[(CPU,
-                "end else if (branch_condition_met) begin\n"
-                "            // Taken branch in MEM",
-                "end else if (1'b0) begin\n"
-                "            // Taken branch in MEM")],
+                "end else if (branch_condition_met || trap_mem || mret_mem) begin\n"
+                "            // Taken branch, exception or MRET in MEM",
+                "end else if (trap_mem || mret_mem) begin\n"
+                "            // Taken branch, exception or MRET in MEM")],
         expect="killed", killer="[FAIL] x14 skipped by branch",
         sva="a_branch_flushes",
     ),
@@ -225,8 +226,8 @@ MUTANTS = [
         id="m19_no_jump_flush",
         desc="JAL/JALR do not flush IF/ID and ID/EX",
         edits=[(CPU,
-                "assign flush = jump_taken_ex || branch_condition_met;",
-                "assign flush = branch_condition_met;")],
+                "assign flush = jump_taken_ex || branch_condition_met || trap_mem || mret_mem;",
+                "assign flush = branch_condition_met || trap_mem || mret_mem;")],
         expect="killed", killer="PC went backwards",
         sva="a_jump_flushes",
     ),
@@ -374,15 +375,17 @@ MUTANTS = [
         desc="taken branch only clears valid in EX/MEM, and the memory write ignores valid: a wrong-path "
              "store writes memory without retiring, so the trace stays right",
         edits=[(CPU,
-                "        end else if (branch_condition_met) begin\n"
-                "            // Taken branch in MEM: the instruction in EX is on the wrong path, insert a bubble\n"
+                "        end else if (branch_condition_met || trap_mem || mret_mem) begin\n"
+                "            // Taken branch, exception or MRET in MEM: the instruction in EX is on the wrong path, insert a bubble\n"
                 "            ex_mem_valid <= 1'b0;\n"
                 "            ex_mem_branch <= 1'b0;\n"
                 "            ex_mem_is_csr <= 1'b0;\n"
+                "            ex_mem_is_mret <= 1'b0;\n"
+                "            ex_mem_exception <= 1'b0;\n"
                 "            ex_mem_mem_read_enable <= 1'b0;\n"
                 "            ex_mem_mem_write_enable <= 1'b0;\n"
                 "            ex_mem_reg_write_enable <= 1'b0;\n", ""),
-               (CPU, "ex_mem_valid <= id_ex_valid;", "ex_mem_valid <= id_ex_valid && !branch_condition_met;"),
+               (CPU, "ex_mem_valid <= id_ex_valid;", "ex_mem_valid <= id_ex_valid && !(branch_condition_met || trap_mem || mret_mem);"),
                (CPU, ".mem_write(ex_mem_valid && ex_mem_mem_write_enable)", ".mem_write(ex_mem_mem_write_enable)")],
         expect="killed", killer="[FAIL] mem[0x64] blt taken", kind="pipeline",
         misses={"arch": "no store directly behind a taken branch"},
@@ -391,7 +394,7 @@ MUTANTS = [
     dict(
         id="m40_wrong_path_store_jump",
         desc="like m39 for a jump: it only clears valid in ID/EX, and the memory write ignores valid",
-        edits=[(CPU, "end else if (stall || flush) begin", "end else if (stall || branch_condition_met) begin"),
+        edits=[(CPU, "end else if (stall || flush) begin", "end else if (stall || branch_condition_met || trap_mem || mret_mem) begin"),
                (CPU, "id_ex_valid <= if_id_valid;", "id_ex_valid <= if_id_valid && !jump_taken_ex;"),
                (CPU, ".mem_write(ex_mem_valid && ex_mem_mem_write_enable)", ".mem_write(ex_mem_mem_write_enable)")],
         expect="killed", killer="[FAIL] mem[0xcc] wrong-path store behind jal", kind="pipeline",
@@ -401,7 +404,7 @@ MUTANTS = [
     dict(
         id="m41_wrong_path_store_second",
         desc="like m39 for the second instruction behind a taken branch: only valid is cleared in ID/EX",
-        edits=[(CPU, "end else if (stall || flush) begin", "end else if (stall || jump_taken_ex) begin"),
+        edits=[(CPU, "end else if (stall || flush) begin", "end else if (stall || jump_taken_ex || trap_mem || mret_mem) begin"),
                (CPU, "id_ex_valid <= if_id_valid;", "id_ex_valid <= if_id_valid && !branch_condition_met;"),
                (CPU, ".mem_write(ex_mem_valid && ex_mem_mem_write_enable)", ".mem_write(ex_mem_mem_write_enable)")],
         expect="killed", killer="[FAIL] mem[0xd0] wrong-path store, second", kind="pipeline",
@@ -444,28 +447,28 @@ MUTANTS = [
     dict(
         id="m46_branch_keeps_id",
         desc="a taken branch does not clear ID/EX, so the second instruction behind it is executed",
-        edits=[(CPU, "end else if (stall || flush) begin", "end else if (stall || jump_taken_ex) begin")],
+        edits=[(CPU, "end else if (stall || flush) begin", "end else if (stall || jump_taken_ex || trap_mem || mret_mem) begin")],
         expect="killed", killer="PC went backwards: retired pc=0x00000044 after pc=0x00000044", kind="pipeline",
         sva="a_branch_flushes",
     ),
     dict(
         id="m47_branch_keeps_if",
         desc="a taken branch does not clear IF/ID, so the third instruction behind it is executed",
-        edits=[(CPU, "if (reset || flush) begin", "if (reset || jump_taken_ex) begin")],
+        edits=[(CPU, "if (reset || flush) begin", "if (reset || jump_taken_ex || trap_mem || mret_mem) begin")],
         expect="killed", killer="PC went backwards: retired pc=0x00000160 after pc=0x00000164", kind="pipeline",
         sva="a_branch_flushes",
     ),
     dict(
         id="m48_jump_keeps_id",
         desc="a jump does not clear ID/EX, so the instruction directly behind it is executed",
-        edits=[(CPU, "end else if (stall || flush) begin", "end else if (stall || branch_condition_met) begin")],
+        edits=[(CPU, "end else if (stall || flush) begin", "end else if (stall || branch_condition_met || trap_mem || mret_mem) begin")],
         expect="killed", killer="[FAIL] x17 skipped by jal", kind="pipeline",
         sva="a_jump_flushes",
     ),
     dict(
         id="m49_jump_keeps_if",
         desc="a jump does not clear IF/ID, so the second instruction behind it is executed",
-        edits=[(CPU, "if (reset || flush) begin", "if (reset || branch_condition_met) begin")],
+        edits=[(CPU, "if (reset || flush) begin", "if (reset || branch_condition_met || trap_mem || mret_mem) begin")],
         expect="killed", killer="PC went backwards: retired pc=0x00000050 after pc=0x00000050", kind="pipeline",
         sva="a_jump_flushes",
     ),
@@ -473,10 +476,10 @@ MUTANTS = [
         id="m50_jump_clears_itself",
         desc="a jump also clears EX/MEM, so it does not retire and rd does not get PC + 4",
         edits=[(CPU,
-                "end else if (branch_condition_met) begin\n"
-                "            // Taken branch in MEM",
+                "end else if (branch_condition_met || trap_mem || mret_mem) begin\n"
+                "            // Taken branch, exception or MRET in MEM",
                 "end else if (flush) begin\n"
-                "            // Taken branch in MEM")],
+                "            // Taken branch, exception or MRET in MEM")],
         expect="killed", killer="[FAIL] x16 jal return address", kind="pipeline",
         sva="a_jump_flushes",
     ),
@@ -555,7 +558,7 @@ MUTANTS = [
         id="m60_jalr_behind_branch",
         desc="ID/EX is not cleared for a JALR in ID when a branch is taken, so a wrong-path ret still jumps",
         edits=[(CPU, "end else if (stall || flush) begin",
-                "end else if (stall || jump_taken_ex || (branch_condition_met && opcode != OPCODE_JALR)) begin")],
+                "end else if (stall || jump_taken_ex || (branch_condition_met && opcode != OPCODE_JALR) || trap_mem || mret_mem) begin")],
         expect="killed", killer="[FAIL] mem[0x14c] branch target over a jalr in ID", kind="pipeline",
         misses={"arch": "no JALR is the second instruction behind a taken branch"},
         sva="a_branch_flushes",
@@ -564,7 +567,7 @@ MUTANTS = [
         id="m61_jalr_behind_jump",
         desc="like m60 for a jump: a JALR directly behind it still jumps",
         edits=[(CPU, "end else if (stall || flush) begin",
-                "end else if (stall || branch_condition_met || (jump_taken_ex && opcode != OPCODE_JALR)) begin")],
+                "end else if (stall || branch_condition_met || (jump_taken_ex && opcode != OPCODE_JALR) || trap_mem || mret_mem) begin")],
         expect="killed", killer="[FAIL] mem[0x150] jump target over a jalr in ID", kind="pipeline",
         misses={"arch": "no JALR directly behind a jump"},
         sva="a_jump_flushes",
@@ -698,8 +701,12 @@ MUTANTS = [
                 'logic [31:0] mepc;'),
                (CSR_FILE, "mepc     <= 30'b0;",
                 "mepc     <= 32'b0;"),
-               (CSR_FILE, "{mepc, 2'b0}",
-                'mepc'),
+               (CSR_FILE, "rdata = {mepc, 2'b0}",
+                'rdata = mepc'),
+               (CSR_FILE, "return_pc   = {mepc, 2'b0}",
+                'return_pc   = mepc'),
+               (CSR_FILE, 'mepc   <= trap_pc[31:2];',
+                'mepc   <= trap_pc;'),
                (CSR_FILE, 'mepc     <= wdata[31:2];',
                 'mepc     <= wdata;')],
         expect="killed", killer="[FAIL] mem[0x1c0] mepc, all ones", kind="decode",
@@ -727,10 +734,10 @@ MUTANTS = [
     dict(
         id="m80_wrong_path_csr",
         desc="like m39 for CSRs: a CSR instruction behind a taken branch writes the CSR without retiring",
-        edits=[(CPU, "        end else if (branch_condition_met) begin\n            // Taken branch in MEM: the instruction in EX is on the wrong path, insert a bubble\n            ex_mem_valid <= 1'b0;\n            ex_mem_branch <= 1'b0;\n            ex_mem_is_csr <= 1'b0;\n            ex_mem_mem_read_enable <= 1'b0;\n            ex_mem_mem_write_enable <= 1'b0;\n            ex_mem_reg_write_enable <= 1'b0;\n",
+        edits=[(CPU, "        end else if (branch_condition_met || trap_mem || mret_mem) begin\n            // Taken branch, exception or MRET in MEM: the instruction in EX is on the wrong path, insert a bubble\n            ex_mem_valid <= 1'b0;\n            ex_mem_branch <= 1'b0;\n            ex_mem_is_csr <= 1'b0;\n            ex_mem_is_mret <= 1'b0;\n            ex_mem_exception <= 1'b0;\n            ex_mem_mem_read_enable <= 1'b0;\n            ex_mem_mem_write_enable <= 1'b0;\n            ex_mem_reg_write_enable <= 1'b0;\n",
                 ''),
                (CPU, 'ex_mem_valid <= id_ex_valid;',
-                'ex_mem_valid <= id_ex_valid && !branch_condition_met;'),
+                'ex_mem_valid <= id_ex_valid && !(branch_condition_met || trap_mem || mret_mem);'),
                (CPU, 'assign csr_we = ex_mem_valid && ',
                 'assign csr_we = ')],
         expect="killed", killer="[FAIL] mem[0x1f0] csr write behind taken branch", kind="pipeline",
@@ -803,5 +810,111 @@ MUTANTS = [
                 "(ex_mem_funct3[1:0] == 2'b01 || csr_operand != 32'd0)")],
         expect="killed", killer="[FAIL] csrrs with a register that is 0 writes", kind="decode",
         misses={"arch": NO_CSR},
+    ),
+    dict(
+        id="m88_mepc_plus4",
+        desc="exception: mepc is the next instruction, not the one with the exception",
+        edits=[(CPU, '.trap_pc(ex_mem_pc),',
+                '.trap_pc(ex_mem_pc_plus4),')],
+        expect="killed", killer="[FAIL] mem[0x208] ecall: mepc is its own address", kind="operand",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m89_cause_swapped",
+        desc="exception: mcause of ECALL and EBREAK swapped",
+        edits=[(CPU, "if_id_instruction[20] ? 4'd3 : 4'd11",
+                "if_id_instruction[20] ? 4'd11 : 4'd3")],
+        expect="killed", killer="[FAIL] mem[0x20c] ecall: mcause", kind="decode",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m90_mtval_zero",
+        desc="exception: mtval is 0 for EBREAK too, which the ISA allows but Spike does not do",
+        edits=[(CPU, "ex_mem_cause == 4'd3 ? ex_mem_pc : 32'b0",
+                "32'b0")],
+        expect="killed", killer="[FAIL] mem[0x234] ebreak: mtval", kind="stuck",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m91_mie_stays_on",
+        desc="exception: interrupts stay on in the handler",
+        edits=[(CSR_FILE, "mie    <= 1'b0; // no interrupts in the handler",
+                'mie    <= mie;')],
+        expect="killed", killer="[FAIL] mem[0x214] ecall: mstatus, mie to mpie", kind="stuck",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m92_mret_mie_off",
+        desc="MRET does not turn the interrupts on again",
+        edits=[(CSR_FILE, 'mie    <= mpie;',
+                "mie    <= 1'b0;")],
+        expect="killed", killer="[FAIL] mem[0x218] ecall: mstatus behind mret, mpie to mie", kind="stuck",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m93_trap_keeps_ex",
+        desc="exception: the instruction in EX is not flushed",
+        edits=[(CPU, 'end else if (branch_condition_met || trap_mem || mret_mem) begin',
+                'end else if (branch_condition_met || mret_mem) begin')],
+        expect="killed", killer="[FAIL] mem[0x200] ecall, mret: stores behind them do nothing", kind="pipeline",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m94_trap_keeps_if_id",
+        desc="exception: the instructions in IF and ID are not flushed",
+        edits=[(CPU, 'assign flush = jump_taken_ex || branch_condition_met || trap_mem || mret_mem;',
+                'assign flush = jump_taken_ex || branch_condition_met || mret_mem;')],
+        expect="killed", killer="[FAIL] mem[0x21c] ecall, mret: csr writes behind them do nothing", kind="pipeline",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m95_mret_keeps_ex",
+        desc="MRET: the instruction in EX is not flushed",
+        edits=[(CPU, 'end else if (branch_condition_met || trap_mem || mret_mem) begin',
+                'end else if (branch_condition_met || trap_mem) begin')],
+        expect="killed", killer="[FAIL] mem[0x200] ecall, mret: stores behind them do nothing", kind="pipeline",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m96_ecall_retires",
+        desc="an instruction with an exception retires",
+        edits=[(CPU, 'mem_wb_valid <= ex_mem_valid && !trap_mem;',
+                'mem_wb_valid <= ex_mem_valid;')],
+        expect="killed", killer="[FAIL] ecall does not retire", kind="pipeline",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m97_jump_over_trap",
+        desc="PC select: a jump in EX wins over an exception in MEM",
+        edits=[(CPU, 'if (trap_mem) begin\n            pc_next = mtvec;',
+                'if (trap_mem && !jump_taken_ex) begin\n            pc_next = mtvec;')],
+        expect="killed", killer="[FAIL] mem[0x248] jump behind ecall", kind="priority",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m98_stall_over_trap",
+        desc="PC select: a load-use stall wins over an exception, so the handler is not reached",
+        edits=[(CPU, 'if (trap_mem) begin\n            pc_next = mtvec;',
+                'if (trap_mem && !stall) begin\n            pc_next = mtvec;')],
+        expect="killed", killer="[FAIL] mem[0x250] load-use stall behind ecall", kind="priority",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m99_trap_in_id",
+        desc="ECALL and EBREAK take effect in ID: also on the wrong path, and before older instructions are done",
+        edits=[(CPU, 'assign trap_mem = ex_mem_valid && ex_mem_exception;',
+                'assign trap_mem = if_id_valid && exception;')],
+        expect="killed", killer="[FAIL] mem[0x254] ecall, ebreak, mret on the wrong path", kind="pipeline",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m100_wrong_path_trap",
+        desc="a taken branch does not remove the exception mark of the instruction in EX",
+        edits=[(CPU, "            ex_mem_exception <= 1'b0;\n            ex_mem_mem_read_enable <= 1'b0;\n            ex_mem_mem_write_enable <= 1'b0;\n            ex_mem_reg_write_enable <= 1'b0;\n        end else begin",
+                "            ex_mem_exception <= id_ex_exception;\n            ex_mem_mem_read_enable <= 1'b0;\n            ex_mem_mem_write_enable <= 1'b0;\n            ex_mem_reg_write_enable <= 1'b0;\n        end else begin"),
+               (CPU, 'assign trap_mem = ex_mem_valid && ex_mem_exception;',
+                'assign trap_mem = ex_mem_exception;')],
+        expect="killed", killer="[FAIL] mem[0x254] ecall, ebreak, mret on the wrong path", kind="pipeline",
+        misses={"arch": NO_TRAP},
     ),
 ]

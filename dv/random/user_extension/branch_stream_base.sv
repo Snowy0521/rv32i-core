@@ -138,6 +138,30 @@ class branch_stream_base extends riscv_rand_instr_stream;
     instr_list.push_back(branch);
   endfunction
 
+  // A random register-register instruction that reads a as rs1 or rs2
+  function void add_alu(riscv_reg_t a);
+    riscv_instr_name_t names[$] = {ADD, SUB, XOR, OR, AND, SLT, SLTU, SLL, SRL, SRA};
+    riscv_instr instr = riscv_instr::get_rand_instr(.include_instr(names));
+    bit swap = $urandom_range(0, 1);
+    `DV_CHECK_RANDOMIZE_WITH_FATAL(instr,
+      if (swap) rs2 == a; else rs1 == a;
+      !(rd inside {cfg.reserved_regs, reserved_rd});
+    )
+    instr_list.push_back(instr);
+  endfunction
+
+  // ECALL, EBREAK, MRET
+  function void add_plain(riscv_instr_name_t name);
+    riscv_instr instr = riscv_instr::get_instr(name);
+    instr_list.push_back(instr);
+  endfunction
+
+  // Needs a valid mtvec and mepc if it can be executed
+  function void add_trap();
+    riscv_instr_name_t names[3] = '{ECALL, EBREAK, MRET};
+    add_plain(names[$urandom_range(0, 2)]);
+  endfunction
+
   // <form> <random rd>, <csr>, <rs1>
   function void add_csr_reg(riscv_instr_name_t form, riscv_csr_t csr, riscv_reg_t a);
     riscv_instr instr = riscv_instr::get_instr(form);

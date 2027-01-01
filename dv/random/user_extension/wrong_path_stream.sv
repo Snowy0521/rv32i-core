@@ -3,11 +3,15 @@
 //           la    base, region + n
 //           la    t2, target_2 - k
 //           la    t1, target_1               JALR only
+//           la    h, target_2               ECALL, EBREAK, MRET only: if the branch is not taken they execute,
+//           csrrw r, mtvec, h                and go to target_2
+//           csrrw r, mepc, h
 //           <0-2 random instructions>
 //           beq   r, r, target_1             or: jal, jalr. Half of the branches are always taken,
 //                                            the others are a random compare
 //           <3 instructions>                 each one a load, a store, a branch, JAL or JALR to target_2, a
-//                                            CSR instruction, or a random ALU instruction, LUI or AUIPC
+//                                            CSR instruction, ECALL, EBREAK or MRET (not behind a CSR instruction, which
+//                                            may change mtvec or mepc), or a random ALU instruction, LUI or AUIPC
 //   target_1:
 //           <1-3 random instructions>
 //   target_2:
@@ -31,7 +35,8 @@ class wrong_path_stream extends branch_stream_base;
     string target_2 = {label, "_target_2"};
     int redirect = $urandom_range(0, 3);
     int k = $urandom_range(0, 2047) - 1024;
-    riscv_reg_t base, t1, t2;
+    riscv_reg_t base, t1, t2, h;
+    bit trap_ok = $urandom_range(0, 1);  // mtvec and mepc are set and no CSR instruction has come since
     int target_1_idx;
 
     instr_list.delete();
@@ -41,6 +46,11 @@ class wrong_path_stream extends branch_stream_base;
     base = add_region_la();
     t2 = add_la($sformatf("%0s-(%0d)", target_2, k));
     if (redirect == 3) t1 = add_la(target_1);
+    if (trap_ok) begin
+      h = add_la(target_2);
+      add_csr_reg(CSRRW, MTVEC, h);
+      add_csr_reg(CSRRW, MEPC, h);
+    end
     add_random($urandom_range(0, 2));
 
     case (redirect)
@@ -50,14 +60,18 @@ class wrong_path_stream extends branch_stream_base;
     endcase
 
     repeat (3) begin
-      case ($urandom_range(0, 6))
+      case ($urandom_range(0, trap_ok ? 8 : 6))
         0: void'(add_rand_load(base));
         1: add_rand_store(base);
         2: add_branch(target_2, .always_taken(0));
         3: add_jal(target_2);
         4: add_jalr(t2, k);
         5: add_random(1);
-        6: add_rand_csr();
+        6: begin
+          add_rand_csr();
+          trap_ok = 1'b0;
+        end
+        7, 8: add_trap();
       endcase
     end
 

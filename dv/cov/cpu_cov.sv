@@ -9,6 +9,9 @@ module cpu_cov (
     input logic stall,                // load-use: the instruction in ID has to wait one cycle
     input logic jump_taken_ex,        // there is a jump in EX
     input logic branch_condition_met, // the branch in MEM is taken
+    input logic trap_mem,             // the instruction in MEM has an exception
+    input logic mret_mem,             // there is an MRET in MEM
+    input logic [31:0] ex_mem_instruction,
     input logic id_ex_valid,          // there is an instruction in EX, not a bubble
     input logic [1:0] forward_a,      // where EX takes rs1 and rs2 from
     input logic [1:0] forward_b,
@@ -20,14 +23,18 @@ module cpu_cov (
     input logic if_id_valid,          // there is an instruction in ID
     input logic [6:0] id_ex_opcode,   // the instruction in EX, ID and IF
     input logic [6:0] opcode,
+    input logic [2:0] funct3,         // of the instruction in ID
     input logic [31:0] instruction,
     input logic mem_wb_valid,         // the instruction in WB retires
     input logic [31:0] mem_wb_instruction,
     input logic [31:0] rd_data_wb,    // the value it writes to rd
-    input logic [31:0] mem_wb_alu_result // for a CSR instruction: rs1 or the immediate
+    input logic [31:0] mem_wb_alu_result, // for a CSR instruction: rs1 or the immediate
+    input logic csr_mie,              // in mstatus, connected by hand below
+    input logic csr_mpie
 );
     localparam logic [6:0] OP = 7'h33, OP_IMM = 7'h13, LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
-                           JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F, SYSTEM = 7'h73;
+                           JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F, SYSTEM = 7'h73,
+                           TRAP = 7'h7F; // no opcode: stands for ECALL, EBREAK and MRET, see kind()
 
     // What wants to change the normal flow in this cycle. When two do, one must win.
     covergroup cg_control;
@@ -45,7 +52,7 @@ module cpu_cov (
 
     // Where EX really took the two operands from: the choice of the core, right or wrong. A missing forward counts
     // as no_fwd here; which dependencies the programs contain is in cg_depend. Only instructions whose result counts: a
-    // bubble keeps old register numbers that can still match, and a taken branch in MEM flushes EX.
+    // bubble keeps old register numbers that can still match, and a taken branch, exception or MRET in MEM flushes EX.
     covergroup cg_forward;
         rs1: coverpoint forward_a {
             bins no_fwd = {2'b00};
@@ -106,8 +113,8 @@ module cpu_cov (
         }
     endgroup
 
-    // Every instruction of RV32I that the core supports (all but ECALL and EBREAK). CSR instructions are in
-    // cg_csr. Sampled in WB, because an
+    // Every instruction of RV32I that the core supports (all but ECALL and EBREAK, which are in
+    // cg_trap with MRET). CSR instructions are in cg_csr. Sampled in WB, because an
     // instruction that gets there retires; in an earlier stage it may still be flushed.
     // {instruction[30], funct3, opcode}. Bit 30 separates ADD/SUB and SRL/SRA; elsewhere it can be immediate.
     // Bin names are in capitals because `and`, `or` and `xor` are keywords.
@@ -157,10 +164,16 @@ module cpu_cov (
     // What is on the wrong path when a branch or a jump is taken, by position: a flush that misses one kind of
     // instruction in one stage is a bug of its own. A wrong-path ret in ID was never tested, only in EX.
     // These never retire, so this one has to look at the pipeline. Sampled once for each position.
-    typedef enum logic [2:0] {
+    typedef enum logic [3:0] {
         BRANCH_1, BRANCH_2, BRANCH_3, // behind a taken branch in MEM: EX, ID, IF
-        JUMP_1, JUMP_2                // behind a jump in EX: ID, IF
+        JUMP_1, JUMP_2,               // behind a jump in EX: ID, IF
+        TRAP_1, TRAP_2, TRAP_3        // behind an exception or MRET in MEM: EX, ID, IF
     } position_t;
+    // ECALL, EBREAK and MRET have the opcode of the CSR instructions
+    function automatic logic [6:0] kind(logic [6:0] op, logic [2:0] f3);
+        return op == SYSTEM && f3 == 3'b000 ? TRAP : op;
+    endfunction
+
     position_t  flush_position;
     logic [6:0] flush_opcode;
 
@@ -168,6 +181,7 @@ module cpu_cov (
         position: coverpoint flush_position {
             bins branch_1 = {BRANCH_1}; bins branch_2 = {BRANCH_2}; bins branch_3 = {BRANCH_3};
             bins jump_1 = {JUMP_1}; bins jump_2 = {JUMP_2};
+            bins trap_1 = {TRAP_1}; bins trap_2 = {TRAP_2}; bins trap_3 = {TRAP_3};
         }
         flushed: coverpoint flush_opcode {
             bins alu    = {OP, OP_IMM};
@@ -178,6 +192,7 @@ module cpu_cov (
             bins jal    = {JAL};
             bins jalr   = {JALR};
             bins csr    = {SYSTEM};
+            bins trap   = {TRAP};
         }
         position_x_flushed: cross position, flushed;
     endgroup
@@ -243,7 +258,7 @@ module cpu_cov (
     // Does the instruction in WB have an rs1 / rs2? In the others these bits are immediate.
     logic reads_rs1, reads_rs2;
     assign reads_rs1 = wb_opcode inside {OP, OP_IMM, LOAD, STORE, BRANCH, JALR} ||
-                       (wb_opcode == SYSTEM && !mem_wb_instruction[14]); // CSR instruction, not an immediate form
+                       (wb_opcode == SYSTEM && mem_wb_instruction[14:12] inside {3'b001, 3'b010, 3'b011}); // CSRRW, CSRRS, CSRRC
     assign reads_rs2 = wb_opcode inside {OP, STORE, BRANCH};
 
     covergroup cg_depend;
@@ -255,7 +270,7 @@ module cpu_cov (
             bins store_base = {STORE};
             bins branch     = {BRANCH};
             bins jalr       = {JALR};
-            bins csr        = {SYSTEM}; // not the immediate forms
+            bins csr        = {SYSTEM}; // not the immediate forms, not MRET
         }
         rs2_reader: coverpoint wb_opcode {
             bins op         = {OP};
@@ -343,16 +358,18 @@ module cpu_cov (
     logic [2:0]  wb_funct3;
     logic [11:0] wb_csr;
     logic        csr_reads_only; // CSRRS, CSRRC with x0 or 0
+    logic        wb_csr_write;
     assign wb_funct3 = mem_wb_instruction[14:12];
     assign wb_csr = mem_wb_instruction[31:20];
     assign csr_reads_only = wb_funct3[1] && mem_wb_instruction[19:15] == 5'd0;
+    assign wb_csr_write = mem_wb_valid && wb_opcode == SYSTEM && wb_funct3 != 3'b000 && !csr_reads_only;
 
     // The last two cycles: did a CSR instruction write, and which CSR?
     logic [2:1]       past_csr_write;
     logic [2:1][11:0] past_csr;
     always_ff @(posedge clk) begin
         if (reset) past_csr_write <= '0;
-        else past_csr_write <= {past_csr_write[1], mem_wb_valid && wb_opcode == SYSTEM && !csr_reads_only};
+        else past_csr_write <= {past_csr_write[1], wb_csr_write};
         past_csr <= {past_csr[1], wb_csr};
     end
 
@@ -382,6 +399,30 @@ module cpu_cov (
         }
     endgroup
 
+    // Exceptions and MRET, when they take effect in MEM
+    logic [1:0] trap_csr_age; // the CSR they take the PC from (mtvec, mepc) was written by the instruction 1 or 2 in front
+    logic [11:0] target_csr;
+    assign target_csr = mret_mem ? 12'h341 : 12'h305;
+    assign trap_csr_age = wb_csr_write && wb_csr == target_csr ? 2'd1
+                        : past_csr_write[1] && past_csr[1] == target_csr ? 2'd2 : 2'd0;
+
+    covergroup cg_trap;
+        what: coverpoint ex_mem_instruction[31:20] {
+            bins ecall = {12'h000}; bins ebreak = {12'h001}; bins mret = {12'h302};
+        }
+        // What the younger instruction in EX wants. MEM must win
+        against: coverpoint {stall, jump_taken_ex} {
+            bins none = {2'b00}; bins jump = {2'b01}; bins stall = {2'b10};
+        }
+        // The bit that moves: mie to mpie, for MRET mpie to mie
+        enable: coverpoint (mret_mem ? csr_mpie : csr_mie) { bins off = {1'b0}; bins on = {1'b1}; }
+        what_x_against: cross what, against;
+        what_x_enable: cross what, enable;
+        csr_age: coverpoint {mret_mem, trap_csr_age} {
+            bins mtvec_1 = {3'b001}; bins mtvec_2 = {3'b010}; bins mepc_1 = {3'b101}; bins mepc_2 = {3'b110};
+        }
+    endgroup
+
     cg_control control_cov = new;
     cg_forward forward_cov = new;
     cg_branch  branch_cov  = new;
@@ -392,6 +433,7 @@ module cpu_cov (
     cg_x0      x0_cov      = new;
     cg_no_stall no_stall_cov = new;
     cg_csr     csr_cov     = new;
+    cg_trap    trap_cov    = new;
     cg_flush   flush_cov   = new;
 
     task automatic sample_flush(input position_t position, input logic [6:0] op);
@@ -407,7 +449,7 @@ module cpu_cov (
     always @(posedge clk) begin
         if (!reset) begin
             control_cov.sample();
-            if (id_ex_valid && !branch_condition_met) begin
+            if (id_ex_valid && !(branch_condition_met || trap_mem || mret_mem)) begin
                 forward_cov.sample();
                 if (id_ex_branch) branch_cov.sample();
                 if (id_ex_opcode == JALR) jalr_cov.sample();
@@ -418,18 +460,27 @@ module cpu_cov (
                 priority_cov.sample();
                 x0_cov.sample();
                 no_stall_cov.sample();
-                if (wb_opcode == SYSTEM) csr_cov.sample();
+                if (wb_opcode == SYSTEM && wb_funct3 != 3'b000) csr_cov.sample();
             end
-            if (branch_condition_met) begin
-                if (id_ex_valid) sample_flush(BRANCH_1, id_ex_opcode);
-                if (if_id_valid) sample_flush(BRANCH_2, opcode);
-                sample_flush(BRANCH_3, instruction[6:0]);
+            if (trap_mem || mret_mem) begin
+                trap_cov.sample();
+                if (id_ex_valid) sample_flush(TRAP_1, kind(id_ex_opcode, id_ex_funct3));
+                if (if_id_valid) sample_flush(TRAP_2, kind(opcode, funct3));
+                sample_flush(TRAP_3, kind(instruction[6:0], instruction[14:12]));
+            end else if (branch_condition_met) begin
+                if (id_ex_valid) sample_flush(BRANCH_1, kind(id_ex_opcode, id_ex_funct3));
+                if (if_id_valid) sample_flush(BRANCH_2, kind(opcode, funct3));
+                sample_flush(BRANCH_3, kind(instruction[6:0], instruction[14:12]));
             end else if (jump_taken_ex) begin
-                if (if_id_valid) sample_flush(JUMP_1, opcode);
-                sample_flush(JUMP_2, instruction[6:0]);
+                if (if_id_valid) sample_flush(JUMP_1, kind(opcode, funct3));
+                sample_flush(JUMP_2, kind(instruction[6:0], instruction[14:12]));
             end
         end
     end
 endmodule
 
-bind cpu cpu_cov cov (.*);
+bind cpu cpu_cov cov (
+    .*,
+    .csr_mie  (csr_file_inst.mie),
+    .csr_mpie (csr_file_inst.mpie)
+);

@@ -20,6 +20,8 @@
 //   0x80000030 (0x01c12083) x1  0x8000000c mem 0x8000fffc  load: value and address (address only if rd = x0)
 //   0x80000018 (0x34011073) c832_csr 0x0000000c      CSR write: number in decimal, new value as the CSR keeps it
 //   0x80000014 (0x0000006f)                          none of these
+// An instruction with an exception does not retire, so it has no line, as in Spike. What it does to the CSRs shows when
+// the handler reads them.
 //
 // Stops with FAIL when the program does something the core does not support and would otherwise
 // get silently wrong: an access outside memory, or an instruction that is not in RV32I.
@@ -51,7 +53,7 @@ module tb_firmware #(
 
     // Is this an RV32I instruction the core supports? Written from the encoding tables in the ISA
     // manual, not from the decoder in cpu.v: a check that reuses the decoder repeats its mistakes.
-    // Not supported, so rejected: ECALL, EBREAK, MRET, CSRs that do not exist, writes to mhartid, and every other
+    // ECALL and EBREAK never retire. Not supported, so rejected: CSRs that do not exist, writes to mhartid, and every other
     // extension. 16-bit instructions have insn[1:0] != 11, so they match no opcode here.
     function automatic logic is_supported(input logic [31:0] insn);
         logic [2:0] funct3;
@@ -79,6 +81,7 @@ module tb_firmware #(
                     is_supported = (funct3[1:0] != 2'b00);
                 12'hF14:                                                            // mhartid: only CSRRS / CSRRC with x0 or 0
                     is_supported = (funct3[1] && insn[19:15] == 5'd0);
+                12'h302: is_supported = (insn == 32'h3020_0073);                     // MRET
                 default: is_supported = 1'b0;
             endcase
             default:    is_supported = 1'b0;
@@ -136,7 +139,11 @@ module tb_firmware #(
     endfunction
 
     logic wb_csr_we; // the instruction in WB wrote a CSR
-    always @(posedge clk) wb_csr_we <= uut.csr_we;
+    logic wb_mret;   // there is an MRET in WB: it wrote mstatus
+    always @(posedge clk) begin
+        wb_csr_we <= uut.csr_we;
+        wb_mret   <= uut.mret_mem;
+    end
 
     // Sample on negedge: pipeline registers change on posedge.
     always @(negedge clk) begin
@@ -151,6 +158,8 @@ module tb_firmware #(
                     $write(" x%-2d 0x%h", uut.mem_wb_rd_addr, uut.rd_data_wb);
                 if (wb_csr_we)
                     $write(" c%0d_csr 0x%h", uut.mem_wb_instruction[31:20], csr_value(uut.mem_wb_instruction[31:20]));
+                if (wb_mret)
+                    $write(" c768_csr 0x%h", csr_value(12'h300));
                 // Separate from the register write: a load to x0 still reads memory
                 if (uut.mem_wb_instruction[6:0] == OPCODE_LOAD)
                     $write(" mem 0x%h", uut.mem_wb_alu_result);
