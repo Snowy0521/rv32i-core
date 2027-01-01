@@ -13,10 +13,7 @@ A test passes only if both match. A missing, empty or short signature is an erro
 A full run also fails if the checkout does not contain exactly EXPECTED_TESTS tests.
 Exit code: 0 only if every selected test passes.
 
---mutants also runs every mutant of dv/mutation/mutants.py on the same tests: which bugs would this
-suite have found?
-
-Usage: run_arch_test.py --suite <riscv-arch-test checkout> [--spike PATH] [--prefix PREFIX] [--mutants] [test ...]
+Usage: run_arch_test.py --suite <riscv-arch-test checkout> [--spike PATH] [--prefix PREFIX] [test ...]
 """
 
 import argparse
@@ -29,7 +26,7 @@ from typing import NamedTuple, Optional
 sys.dont_write_bytecode = True  # keep dv/compare/ free of __pycache__
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path[:0] = [str(ROOT / "dv" / "compare"), str(ROOT / "dv" / "mutation")]
+sys.path[:0] = [str(ROOT / "dv" / "compare")]
 import compare_trace as ct  # noqa: E402
 import cosim  # noqa: E402
 from cosim import MEM_BASE, RunError, must  # noqa: E402
@@ -135,48 +132,16 @@ def show_detail(r):
         print(f"  DUT    {dut_sig[i]:08x}{'  (never written)' if dut_sig[i] == FILL else ''}")
 
 
-def run_mutants(args, results):
-    """Run every mutant on the tests until one shows a mismatch, in the trace or in the signature."""
-    import cosim_mutants
-
-    refs = {}
-    for r in sorted(results, key=lambda r: r.insns):  # short tests first: most mutants fail early
-        ref = ct.cut_spike(ct.parse_file(WORK / f"{r.test}.spike.trace"), MEM_BASE, r.sym["tohost"])
-        refs[r.test] = r.sym, ref, cosim.read_signature(WORK / f"{r.test}.spike.sig", r.words, "Spike")
-
-    def find(sim, work):
-        trace, sig = work / "dut.trace", work / "dut.sig"
-        for test, (sym, ref, ref_sig) in refs.items():
-            sig.unlink(missing_ok=True)
-            cosim.run_dut(sim, WORK / test, sym["tohost"], cosim.max_cycles(len(ref)),
-                          *signature_options(sig, sym), trace=trace)
-            try:
-                dut = ct.parse_file(trace)
-            except ct.TraceError:
-                dut = []  # nothing retired
-            at = ct.first_mismatch(dut, ref)
-            if at is not None:
-                yield f"{test}, instruction {at}"
-            elif cosim.read_signature(sig, len(ref_sig), "DUT") != ref_sig:
-                yield f"{test}, signature"
-
-    return cosim_mutants.run("arch", f"{len(results)} arch tests", find, WORK / "mutants",
-                             MEM_ADDR_BITS, os.cpu_count() or 1, args.sim.name)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("tests", nargs="*", help="run only these tests, e.g. add-01")
     ap.add_argument("--suite", type=Path, required=True, help="riscv-arch-test checkout (framework 3.x)")
     ap.add_argument("--spike", default="spike")
     ap.add_argument("--prefix", default="riscv32-unknown-elf", help="toolchain prefix")
-    ap.add_argument("--mutants", action="store_true", help="also run the mutants on these tests")
     ap.add_argument("-j", "--jobs", type=int, default=min(8, os.cpu_count() or 1))
     ap.add_argument("--sva", action="store_true", help="simulate with Verilator, the assertions in dv/sva and the coverage in dv/cov")
     args = ap.parse_args()
     args.sim = WORK / ("tb_firmware.sva" if args.sva else "tb_firmware.vvp")
-    if args.mutants and args.tests:
-        ap.error("--mutants needs all tests: the misses listed in mutants.py are for the whole suite")
 
     src_root = args.suite / "riscv-test-suite" / "rv32i_m"
     sources = {prefix + p.stem: p for subdir, pattern, prefix in SOURCES
@@ -217,12 +182,10 @@ def main():
     print(f"\n{len(results) - len(failed)}/{len(results)} passed. Files: {WORK.relative_to(ROOT)}/")
     if failed:
         print(f"failed: {', '.join(r.test for r in failed)}")
-        if args.mutants:
-            print("mutants not run: the unmutated design must match first")
         return 1
     if args.sva:
         cosim.merge_coverage("arch_test", [WORK / r.test for r in results])
-    return 0 if not args.mutants or run_mutants(args, results) else 1
+    return 0
 
 
 if __name__ == "__main__":

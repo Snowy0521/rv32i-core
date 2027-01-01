@@ -25,7 +25,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "dv" / "mutation"))
 import run_mutants as rm  # noqa: E402
-from mutants import MUTANTS, NOT_ALONE, ONLY_DECODE  # noqa: E402
+from mutants import MUTANTS, ONLY_DECODE  # noqa: E402
 
 WORK = ROOT / "build" / "decode"
 FIRST, LAST = "    // Instruction decode\n", "    // Immediate generation"
@@ -66,10 +66,6 @@ def decoder_module(rtl_dir):
     return WRAPPER.format(opcodes=opcodes, body=body)
 
 
-class BuildError(Exception):
-    pass
-
-
 def check(work, module, *options):
     """Returns (everything right, output of the check)"""
     shutil.rmtree(work, ignore_errors=True)
@@ -80,7 +76,7 @@ def check(work, module, *options):
                             str(work / "decode_all.sv"), str(ROOT / "dv" / "decode" / "decode_check.cpp")],
                            capture_output=True, text=True)
     if build.returncode:
-        raise BuildError(f"verilator failed:\n{build.stdout}{build.stderr}")
+        raise ValueError(f"verilator failed:\n{build.stdout}{build.stderr}")
     p = subprocess.run([work / "obj" / "check", *options], capture_output=True, text=True)
     if "instruction words checked" not in p.stdout:
         raise ValueError(f"the check stopped early, exit code {p.returncode}:\n{p.stdout}{p.stderr}")
@@ -100,9 +96,6 @@ def run_mutants(original, jobs):
             rm.apply_edits(work, m["edits"])
             module = decoder_module(work / "rtl")
             return None if module == original else check(work, module, "1", "stop")
-        except BuildError as e:
-            # NOT_ALONE: expected
-            return (True, "") if m.get("misses", {}).get("decode") == NOT_ALONE else (False, f"ERROR: {e}")
         except (ValueError, OSError) as e:
             return False, f"ERROR: {e}"
         finally:
@@ -141,7 +134,7 @@ def main():
     try:
         original = decoder_module(ROOT / "rtl")
         ok, text = check(WORK / "original", original, str(args.jobs))
-    except (ValueError, BuildError) as e:
+    except ValueError as e:
         sys.exit(str(e))
     print(text)
     if ok and args.mutants:

@@ -15,8 +15,8 @@ The seed decides the program, so a failing seed reproduces the failure.
 The generator is built once under build/random/ and rebuilt when its sources change. Generating a
 program takes 10 to 20 s, so the programs are kept and reused while the generator, its options and
 the seed stay the same. The simulations always run.
-user_extension/ adds streams that riscv-dv does not have: a jump right behind a branch, and a
-memory access right behind a branch or a jump, loaded values and CSRs as addresses, CSR instructions, and exceptions.
+user_extension/ adds streams that riscv-dv does not have: any instruction right behind a branch or a jump, loaded
+values and CSRs as addresses, CSR instructions, and exceptions.
 
 A run fails if any program mismatches, does not halt or cannot be generated, and also if the
 programs did not contain the situations they are meant to create (see SITUATIONS): a regression
@@ -91,10 +91,8 @@ STREAMS = [
     ("riscv_load_store_hazard_instr_stream", 20),   # loads and stores to the same addresses
     ("riscv_jal_instr", 20),
     ("riscv_loop_instr", 10),                       # backward branches
-    ("branch_then_jump_stream", 30),                # user_extension/
-    ("redirect_then_mem_stream", 60),               # user_extension/
     ("loaded_value_stream", 40),                    # user_extension/
-    ("wrong_path_stream", 90),                      # user_extension/
+    ("wrong_path_stream", 120),                     # user_extension/
     ("csr_stream", 40),                             # user_extension/
     ("trap_stream", 110),                           # user_extension/
 ]
@@ -395,7 +393,7 @@ def run_mutants(args, results):
             if diffs:
                 yield f"seed {r.seed}, memory 0x{diffs[0][0]:08x}"
 
-    return cosim_mutants.run("random", f"{len(results)} random programs", find, WORK / "mutants",
+    return cosim_mutants.run(f"{len(results)} random programs", find, WORK / "mutants",
                              MEM_ADDR_BITS, args.jobs, args.sim.name)
 
 

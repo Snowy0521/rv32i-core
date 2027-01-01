@@ -12,15 +12,18 @@
 //           <3 instructions>                 each one a load, a store, a branch, JAL or JALR to target_2, a
 //                                            CSR instruction, ECALL, EBREAK, MRET, an illegal instruction or a
 //                                            misaligned load, store or jump target (not behind a CSR instruction, which may change
-//                                            mtvec or mepc), or a random ALU instruction, LUI or AUIPC
+//                                            mtvec or mepc), or a random ALU instruction, LUI or AUIPC.
+//                                            1 of 4: a load, an instruction that reads the loaded value, and one of these
 //   target_1:
 //           <1-3 random instructions>
 //   target_2:
 //           <random instruction>
 //
-// The other streams put the jump directly behind the branch, so there never was a JALR in the second place, or
-// behind a jump: no test noticed a wrong-path ret in ID that is not flushed. It is common code:
-// `if (!p) return -1; return *p;` compiles to beqz, lw, ret.
+// riscv-dv never puts a jump, a store or a load-use pair directly behind a taken branch. What goes wrong if the hardware does:
+//   jump      both want to set the PC in the same cycle. The branch is older and must win.
+//   store     flushed too late, it writes memory but does not retire: only the final memory shows it.
+//   load-use  stall and flush are both 1. The flush must win.
+// A JALR in the second place is common code: `if (!p) return -1; return *p;` compiles to beqz, lw, ret.
 // Jumps on the wrong path go to target_2, so one that survives skips target_1.
 // If the branch is not taken the three instructions execute, which is a valid program too.
 class wrong_path_stream extends branch_stream_base;
@@ -38,6 +41,7 @@ class wrong_path_stream extends branch_stream_base;
     int k = $urandom_range(0, 2047) - 1024;
     riscv_reg_t base, t1, t2, h;
     bit trap_ok = $urandom_range(0, 2) != 0;  // mtvec and mepc are set and no CSR instruction has come since
+    int behind = 3;
     int target_1_idx;
 
     instr_list.delete();
@@ -60,7 +64,11 @@ class wrong_path_stream extends branch_stream_base;
       default: add_branch(target_1, .always_taken($urandom_range(0, 1)));
     endcase
 
-    repeat (3) begin
+    if ($urandom_range(0, 3) == 0) begin  // stalls in the cycle in which the branch in MEM is taken: the flush must win
+      add_alu(add_rand_load(base));
+      behind = 1;
+    end
+    repeat (behind) begin
       case ($urandom_range(0, trap_ok ? 8 : 6))
         0: void'(add_rand_load(base));
         1: add_rand_store(base);

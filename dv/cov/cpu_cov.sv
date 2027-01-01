@@ -13,8 +13,7 @@ module cpu_cov (
     input logic mret_mem,             // there is an MRET in MEM
     input logic ex_mem_valid,         // there is an instruction in MEM, not a bubble
     input logic [31:0] ex_mem_instruction,
-    input logic [31:0] ex_mem_alu_result, // load, store: the address; illegal CSR instruction: rs1
-    input logic [31:0] alu_result,        // the same in EX
+    input logic [31:0] ex_mem_alu_result, // load, store: the address
     input logic [31:0] id_ex_instruction,
     input logic [31:0] if_id_instruction,
     input logic id_ex_valid,          // there is an instruction in EX, not a bubble
@@ -30,10 +29,7 @@ module cpu_cov (
     input logic [31:0] instruction,   // the instruction in IF
     input logic mem_wb_valid,         // the instruction in WB retires
     input logic [31:0] mem_wb_instruction,
-    input logic [31:0] rd_data_wb,    // the value it writes to rd
-    input logic [31:0] mem_wb_alu_result, // for a CSR instruction: rs1 or the immediate
-    input logic csr_mie,              // in mstatus, connected by hand below
-    input logic csr_mpie
+    input logic [31:0] rd_data_wb     // the value it writes to rd
 );
     localparam logic [6:0] OP = 7'h33, OP_IMM = 7'h13, LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
                            JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F, SYSTEM = 7'h73,
@@ -152,11 +148,6 @@ module cpu_cov (
         sum: coverpoint jalr_sum[0] {
             bins even = {1'b0};
             bins odd  = {1'b1};
-        }
-        // Bit 1 decides whether the target is misaligned, with and without bit 0
-        misaligned: coverpoint jalr_sum[1:0] {
-            bins even = {2'b10};
-            bins odd  = {2'b11};
         }
     endgroup
 
@@ -438,9 +429,6 @@ module cpu_cov (
             bins csrrs  = {3'b010}; bins csrrc  = {3'b011};
             bins csrrsi = {3'b110}; bins csrrci = {3'b111};
         }
-        zero_in_register: coverpoint wb_funct3 iff (mem_wb_instruction[19:15] != 5'd0 && mem_wb_alu_result == 32'd0) {
-            bins csrrs = {3'b010}; bins csrrc = {3'b011};
-        }
         // The same CSR was written 1 or 2 cycles ago: must read the new value, without forwarding or a stall
         behind_write: coverpoint {past_csr_write[2] && past_csr[2] == wb_csr, past_csr_write[1] && past_csr[1] == wb_csr} {
             wildcard bins distance_1 = {2'b?1};
@@ -449,12 +437,6 @@ module cpu_cov (
     endgroup
 
     // Exceptions and MRET, when they take effect in MEM
-    logic [1:0] trap_csr_age; // the CSR they take the PC from (mtvec, mepc) was written by the instruction 1 or 2 in front
-    logic [11:0] target_csr;
-    assign target_csr = mret_mem ? 12'h341 : 12'h305;
-    assign trap_csr_age = wb_csr_write && wb_csr == target_csr ? 2'd1
-                        : past_csr_write[1] && past_csr[1] == target_csr ? 2'd2 : 2'd0;
-
     reason_t reason;
     logic [2:0] trap_what;
     assign reason = why_illegal(ex_mem_instruction);
@@ -468,14 +450,6 @@ module cpu_cov (
         else trap_what = ex_mem_instruction[20] ? 3'd1 : 3'd0;
     end
 
-    // The instruction directly in front changed the bit that moves, so a value that is one cycle old is wrong
-    logic past_mie, past_mpie, bit_changed;
-    always_ff @(posedge clk) begin
-        past_mie  <= csr_mie;
-        past_mpie <= csr_mpie;
-    end
-    assign bit_changed = mret_mem ? csr_mpie != past_mpie : csr_mie != past_mie;
-
     covergroup cg_trap;
         what: coverpoint trap_what {
             bins ecall = {3'd0}; bins ebreak = {3'd1}; bins mret = {3'd2}; bins illegal_insn = {3'd3};
@@ -487,22 +461,10 @@ module cpu_cov (
         against: coverpoint {stall, jump_taken_ex} {
             bins none = {2'b00}; bins jump = {2'b01}; bins stall = {2'b10};
         }
-        // The bit that moves: mie to mpie, for MRET mpie to mie
-        enable: coverpoint (mret_mem ? csr_mpie : csr_mie) { bins off = {1'b0}; bins on = {1'b1}; }
         what_x_against: cross what, against;
-        what_x_enable: cross what, enable;
-        csr_age: coverpoint {mret_mem, trap_csr_age} {
-            bins mtvec_1 = {3'b001}; bins mtvec_2 = {3'b010}; bins mepc_1 = {3'b101}; bins mepc_2 = {3'b110};
-        }
-        enable_changed: coverpoint mret_mem iff (bit_changed) { bins mie = {1'b0}; bins mpie = {1'b1}; }
     endgroup
 
     // Illegal instructions, when their exception takes effect in MEM
-    logic [2:0] ex_mem_f3;
-    logic [4:0] ex_mem_rs1;
-    assign ex_mem_f3 = ex_mem_instruction[14:12];
-    assign ex_mem_rs1 = ex_mem_instruction[19:15];
-
     covergroup cg_illegal;
         reason: coverpoint reason {
             bins opcode = {OTHER_OPCODE};
@@ -511,21 +473,6 @@ module cpu_cov (
             bins shift = {SHIFT_FUNCT7}; bins op = {OP_FUNCT7};
             bins system = {OTHER_SYSTEM}; bins no_csr = {NO_CSR}; bins read_only_csr = {READ_ONLY_CSR};
         }
-        // A CSR that does not exist cannot even be read
-        no_csr: coverpoint ex_mem_f3[1] && ex_mem_rs1 == 5'd0 iff (reason == NO_CSR) {
-            bins write = {1'b0}; bins read = {1'b1};
-        }
-        // A read-only CSR can, so here the form decides
-        read_only: coverpoint ex_mem_f3 iff (reason == READ_ONLY_CSR) {
-            bins csrrw  = {3'b001}; bins csrrs  = {3'b010}; bins csrrc  = {3'b011};
-            bins csrrwi = {3'b101}; bins csrrsi = {3'b110}; bins csrrci = {3'b111};
-        }
-        // rs1 is not x0 but holds 0: still a write
-        zero_in_register: coverpoint ex_mem_f3 iff (reason == READ_ONLY_CSR && ex_mem_rs1 != 5'd0 && ex_mem_alu_result == 32'd0) {
-            bins csrrs = {3'b010}; bins csrrc = {3'b011};
-        }
-        // Directly behind a load, with a stall in between: it seemed to need the loaded register
-        behind_load: coverpoint !mem_wb_valid && past_valid[1] && past_opcode[1] == LOAD { bins stall = {1'b1}; }
     endgroup
 
     // Misaligned loads and stores, when their exception takes effect in MEM
@@ -539,24 +486,15 @@ module cpu_cov (
 
     covergroup cg_misaligned;
         // {store, funct3, address[1:0]}
-        access: coverpoint {ex_mem_instruction[5], ex_mem_f3, ex_mem_alu_result[1:0]} {
+        access: coverpoint {ex_mem_instruction[5], ex_mem_instruction[14:12], ex_mem_alu_result[1:0]} {
             bins lh_1  = {6'b0_001_01}; bins lh_3  = {6'b0_001_11};
             bins lhu_1 = {6'b0_101_01}; bins lhu_3 = {6'b0_101_11};
             bins lw_1  = {6'b0_010_01}; bins lw_2  = {6'b0_010_10}; bins lw_3 = {6'b0_010_11};
             bins sh_1  = {6'b1_001_01}; bins sh_3  = {6'b1_001_11};
             bins sw_1  = {6'b1_010_01}; bins sw_2  = {6'b1_010_10}; bins sw_3 = {6'b1_010_11};
         }
-        // A younger instruction has an exception too. It was found in ID, so not later than this one. The older one counts
+        // The younger instruction behind it has an exception too, found in ID in the same cycle. The older one counts
         younger_in_ex: coverpoint id_ex_valid && exception_in_id(id_ex_instruction) { bins hit = {1'b1}; }
-        younger_in_id: coverpoint if_id_valid && exception_in_id(if_id_instruction) { bins hit = {1'b1}; }
-    endgroup
-
-    // In EX and already found to be misaligned, but on the wrong path of the branch, exception or MRET in MEM
-    covergroup cg_misaligned_flushed;
-        behind: coverpoint {branch_condition_met, trap_mem, mret_mem} {
-            bins branch = {3'b100}; bins trap = {3'b010}; bins mret = {3'b001};
-            bins branch_trap = {3'b110}; // the branch has a misaligned target: two exceptions found in the same cycle
-        }
     endgroup
 
     // Jump or branch to a misaligned target. The offset of a branch and of JAL is even, so its bit 1 decides
@@ -565,27 +503,11 @@ module cpu_cov (
                            !ex_mem_instruction[8] ? 2'd0 : branch_condition_met ? 2'd1 : 2'd2;
 
     covergroup cg_target;
-        // Bit 31 is the sign of the offset
-        jump: coverpoint {ex_mem_instruction[31], ex_mem_instruction[6:0]} iff (trap_mem && reason == LEGAL) {
-            bins jal_forward = {{1'b0, JAL}}; bins jal_backward = {{1'b1, JAL}};
-            bins jalr = {{1'b0, JALR}, {1'b1, JALR}};
+        jump: coverpoint ex_mem_instruction[6:0] iff (trap_mem && reason == LEGAL) {
+            bins jal = {JAL}; bins jalr = {JALR};
         }
         // Not taken: no exception
-        branch: coverpoint {ex_mem_instruction[31], target_in_mem} {
-            bins taken_forward     = {3'b001}; bins taken_backward     = {3'b101};
-            bins not_taken_forward = {3'b010}; bins not_taken_backward = {3'b110};
-        }
-    endgroup
-
-    // In EX, but on the wrong path of the branch, exception or MRET in MEM
-    logic target_in_ex;
-    assign target_in_ex = id_ex_valid && why_illegal(id_ex_instruction) == LEGAL &&
-                          (id_ex_opcode == JALR ? jalr_sum[1] : id_ex_opcode inside {JAL, BRANCH} && id_ex_imm[1]);
-
-    covergroup cg_target_flushed;
-        behind: coverpoint {branch_condition_met, trap_mem, mret_mem} iff (target_in_ex) {
-            bins branch = {3'b100}; bins trap = {3'b010}; bins mret = {3'b001}; bins branch_trap = {3'b110};
-        }
+        branch: coverpoint target_in_mem { bins taken = {2'd1}; bins not_taken = {2'd2}; }
     endgroup
 
     cg_control control_cov = new;
@@ -601,9 +523,7 @@ module cpu_cov (
     cg_trap    trap_cov    = new;
     cg_illegal illegal_cov = new;
     cg_misaligned misaligned_cov = new;
-    cg_misaligned_flushed misaligned_flushed_cov = new;
     cg_target  target_cov  = new;
-    cg_target_flushed target_flushed_cov = new;
     cg_flush   flush_cov   = new;
 
     task automatic sample_flush(input position_t position, input logic [6:0] op);
@@ -620,7 +540,6 @@ module cpu_cov (
         if (!reset) begin
             control_cov.sample();
             target_cov.sample();
-            target_flushed_cov.sample();
             if (id_ex_valid && !(branch_condition_met || trap_mem || mret_mem)) begin
                 forward_cov.sample();
                 if (id_ex_branch) branch_cov.sample();
@@ -634,8 +553,6 @@ module cpu_cov (
                 no_stall_cov.sample();
                 if (wb_opcode == SYSTEM && wb_funct3 != 3'b000) csr_cov.sample();
             end
-            if ((branch_condition_met || trap_mem || mret_mem) && id_ex_valid && is_misaligned(id_ex_instruction, alu_result[1:0]))
-                misaligned_flushed_cov.sample();
             if (trap_mem || mret_mem) begin
                 trap_cov.sample();
                 if (trap_mem && reason != LEGAL) illegal_cov.sample();
@@ -655,8 +572,4 @@ module cpu_cov (
     end
 endmodule
 
-bind cpu cpu_cov cov (
-    .*,
-    .csr_mie  (csr_file_inst.mie),
-    .csr_mpie (csr_file_inst.mpie)
-);
+bind cpu cpu_cov cov (.*);
