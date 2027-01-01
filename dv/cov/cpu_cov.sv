@@ -462,7 +462,8 @@ module cpu_cov (
         if (reason != LEGAL)                         trap_what = 3'd3;
         else if (ex_mem_instruction[6:0] == LOAD)    trap_what = 3'd4;
         else if (ex_mem_instruction[6:0] == STORE)   trap_what = 3'd5;
-        else if (ex_mem_instruction[6:0] inside {BRANCH, JAL, JALR}) trap_what = 3'd6;
+        else if (ex_mem_instruction[6:0] inside {JAL, JALR}) trap_what = 3'd6;
+        else if (ex_mem_instruction[6:0] == BRANCH)  trap_what = 3'd7;
         else if (mret_mem)                           trap_what = 3'd2;
         else trap_what = ex_mem_instruction[20] ? 3'd1 : 3'd0;
     end
@@ -478,7 +479,9 @@ module cpu_cov (
     covergroup cg_trap;
         what: coverpoint trap_what {
             bins ecall = {3'd0}; bins ebreak = {3'd1}; bins mret = {3'd2}; bins illegal_insn = {3'd3};
-            bins misaligned_load = {3'd4}; bins misaligned_store = {3'd5}; bins misaligned_target = {3'd6};
+            bins misaligned_load = {3'd4}; bins misaligned_store = {3'd5};
+            bins misaligned_jump = {3'd6}; // found in EX
+            bins misaligned_branch = {3'd7}; // found in MEM
         }
         // What the younger instruction in EX wants. MEM must win
         against: coverpoint {stall, jump_taken_ex} {
@@ -552,6 +555,7 @@ module cpu_cov (
     covergroup cg_misaligned_flushed;
         behind: coverpoint {branch_condition_met, trap_mem, mret_mem} {
             bins branch = {3'b100}; bins trap = {3'b010}; bins mret = {3'b001};
+            bins branch_trap = {3'b110}; // the branch has a misaligned target: two exceptions found in the same cycle
         }
     endgroup
 
@@ -561,11 +565,16 @@ module cpu_cov (
                            !ex_mem_instruction[8] ? 2'd0 : branch_condition_met ? 2'd1 : 2'd2;
 
     covergroup cg_target;
-        jump: coverpoint ex_mem_instruction[6:0] iff (trap_mem && reason == LEGAL) {
-            bins jal = {JAL}; bins jalr = {JALR};
+        // Bit 31 is the sign of the offset
+        jump: coverpoint {ex_mem_instruction[31], ex_mem_instruction[6:0]} iff (trap_mem && reason == LEGAL) {
+            bins jal_forward = {{1'b0, JAL}}; bins jal_backward = {{1'b1, JAL}};
+            bins jalr = {{1'b0, JALR}, {1'b1, JALR}};
         }
         // Not taken: no exception
-        branch: coverpoint target_in_mem { bins taken = {2'd1}; bins not_taken = {2'd2}; }
+        branch: coverpoint {ex_mem_instruction[31], target_in_mem} {
+            bins taken_forward     = {3'b001}; bins taken_backward     = {3'b101};
+            bins not_taken_forward = {3'b010}; bins not_taken_backward = {3'b110};
+        }
     endgroup
 
     // In EX, but on the wrong path of the branch, exception or MRET in MEM
@@ -575,7 +584,7 @@ module cpu_cov (
 
     covergroup cg_target_flushed;
         behind: coverpoint {branch_condition_met, trap_mem, mret_mem} iff (target_in_ex) {
-            wildcard bins branch = {3'b1?0}; bins trap = {3'b010}; bins mret = {3'b001};
+            bins branch = {3'b100}; bins trap = {3'b010}; bins mret = {3'b001}; bins branch_trap = {3'b110};
         }
     endgroup
 

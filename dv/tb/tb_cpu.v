@@ -325,24 +325,52 @@ module tb_cpu;
             default: return $sformatf("sw, address + %0d", misaligned_addr(i) % 4);
         endcase
     endfunction
-    // Test 57: jumps and a taken branch to the address x11 + 2, two instructions further down
-    localparam int N_TARGETS = 4;
+    // Test 57: jumps and taken branches to a misaligned target: 6 further down, where the instruction behind them is, or 6
+    // back. x11 is 8 further down
+    localparam int N_TARGETS = 13;
     function automatic logic [31:0] target_insn(input int i);
         case (i)
-            0:       return JAL(29, 10);
-            1:       return JALR(29, 11, 2);
-            2:       return JALR(29, 11, 3); // bit 0 is cleared first
-            default: return BEQ(0, 0, 10);
+            0:       return JAL(29, 6);
+            1:       return JALR(29, 11, -2);
+            2:       return JALR(29, 11, -1); // bit 0 is cleared first
+            3:       return BEQ(0, 0, 6);
+            4:       return BNE(1, 2, 6);
+            5:       return BLT(1, 2, 6);
+            6:       return BGE(2, 1, 6);
+            7:       return BLTU(1, 2, 6);
+            8:       return BGEU(2, 1, 6);
+            9:       return JAL(0, 6);
+            10:      return JALR(0, 11, -2);
+            11:      return JAL(29, -6);
+            default: return BEQ(0, 0, -6);
         endcase
     endfunction
     function automatic string target_name(input int i);
         case (i)
-            0:       return "jal, target + 2";
-            1:       return "jalr, target + 2";
-            2:       return "jalr, target + 3";
-            default: return "beq, target + 2";
+            0: return "jal";      1: return "jalr";     2: return "jalr, odd sum";
+            3: return "beq";      4: return "bne";      5: return "blt";
+            6: return "bge";      7: return "bltu";     8: return "bgeu";
+            9: return "jal x0";  10: return "jalr x0"; 11: return "jal, backward";
+            default: return "beq, backward";
         endcase
     endfunction
+    // Test 60: what is directly behind a taken branch with a misaligned target
+    localparam int N_BEHIND = 4;
+    function automatic logic [31:0] behind_insn(input int i);
+        case (i)
+            0:       return LW(29, 'h3E2, 0); // misaligned too, found in the same cycle as the target of the branch
+            1:       return JAL(29, 6);       // the same
+            2:       return JAL(29, 8);       // also wants to change the PC
+            default: return LW(29, 0, 0);     // the next one uses x29: a stall, which wants to hold the PC
+        endcase
+    endfunction
+    function automatic string behind_name(input int i);
+        case (i)
+            0: return "misaligned lw"; 1: return "misaligned jal"; 2: return "jal"; default: return "load-use";
+        endcase
+    endfunction
+    int behind_inst [0:N_BEHIND-1];
+    int targets_retired;
     int target_inst [0:N_TARGETS-1];
     int misaligned_fetches = 0; // cycles in which the PC was not a multiple of 4
     logic [31:0] alu_link;    // Test 53: a return address
@@ -1145,18 +1173,19 @@ module tb_cpu;
             target_inst[i] = n_inst;
             emit(target_insn(i));
             emit(ADDI(29, 29, 1));    // must do nothing
-            emit_save(MTVAL, 'h410 + 12 * i); // handler
-            emit_save(MCAUSE, 'h414 + 12 * i);
-            emit_save(MEPC, 'h418 + 12 * i);
+            emit_save(MTVAL, 'h480 + 12 * i); // handler
+            emit_save(MCAUSE, 'h484 + 12 * i);
+            emit_save(MEPC, 'h488 + 12 * i);
         end
         emit(SW(29, 'h440, 0));
 
         // Test 58: the same target in a branch that is not taken does nothing
         emit(ADDI(29, 0, 1));
-        emit_la(11, 4);
+        emit_la(11, 5);
         emit(CSR(CSRRW, 0, MTVEC, 11));
         emit(BEQ(1, 2, 6));
         emit(BNE(0, 0, 6));
+        emit(BNE(0, 0, -6));
         emit(ADDI(29, 29, 1));        // x29 = 2
         emit(SW(29, 'h444, 0));       // handler: whoever gets here too early has a smaller x29
 
@@ -1174,6 +1203,26 @@ module tb_cpu;
         emit(JAL(29, 6));
         emit(ADDI(29, 29, 1));        // x29 = 3
         emit(SW(29, 'h448, 0));       // handler: whoever gets here too early has a smaller x29
+
+        // Test 60: a branch with a misaligned target, and the instruction behind it in EX wants something in the same cycle.
+        // Unlike in Test 51 the exception of the older one is found in MEM, not before
+        emit(ADDI(29, 0, 1));
+        for (int i = 0; i < N_BEHIND; i++) begin
+            emit(CSR(CSRRWI, 0, MCAUSE, 31));
+            emit(CSR(CSRRSI, 0, MSTATUS, 8));
+            emit_la(11, 5);
+            emit(CSR(CSRRW, 0, MTVEC, 11));
+            behind_inst[i] = n_inst;
+            emit(BEQ(0, 0, 6));
+            emit(behind_insn(i));
+            emit(ADDI(29, 29, 1));    // these two must do nothing
+            emit(ADDI(29, 29, 1));
+            emit_save(MTVAL, 'h410 + 12 * i); // handler
+            emit_save(MCAUSE, 'h414 + 12 * i);
+            emit_save(MEPC, 'h418 + 12 * i);
+        end
+        emit(SW(29, 'h44C, 0));
+        emit_save(MSTATUS, 'h450);
 
         // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
         // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
@@ -1481,16 +1530,27 @@ module tb_cpu;
         check_mem(32'h40C, 32'h7, "csrrw with rd = rs1, csr");
         // Test 57
         for (int i = 0; i < N_TARGETS; i++) begin
-            check_mem('h410 + 12 * i, target_inst[i] * 4 + 10, {"mtval: ", target_name(i)});
-            check_mem('h414 + 12 * i, 32'h0, {"mcause: ", target_name(i)});
-            check_mem('h418 + 12 * i, target_inst[i] * 4, {"mepc is its own address: ", target_name(i)});
+            check_mem('h480 + 12 * i, target_inst[i] * 4 + (i < 11 ? 6 : -6), {"mtval, target: ", target_name(i)});
+            check_mem('h484 + 12 * i, 32'h0, {"mcause, target: ", target_name(i)});
+            check_mem('h488 + 12 * i, target_inst[i] * 4, {"mepc, target: ", target_name(i)});
         end
+        targets_retired = 0;
+        for (int i = 0; i < N_TARGETS; i++) if (retire_cycle[target_inst[i]] != 0) targets_retired++;
+        check(targets_retired, 0, "jumps and branches to misaligned targets do not retire");
         check_mem(32'h440, 32'h1, "misaligned targets: no rd written, younger does nothing");
         check(misaligned_fetches, 0, "misaligned targets are not fetched");
         // Test 58
         check_mem(32'h444, 32'h2, "misaligned target, branch not taken");
         // Test 59
         check_mem(32'h448, 32'h3, "misaligned targets on the wrong path");
+        // Test 60
+        for (int i = 0; i < N_BEHIND; i++) begin
+            check_mem('h410 + 12 * i, behind_inst[i] * 4 + 6, {"mtval of the branch in front of: ", behind_name(i)});
+            check_mem('h414 + 12 * i, 32'h0, {"mcause of the branch in front of: ", behind_name(i)});
+            check_mem('h418 + 12 * i, behind_inst[i] * 4, {"mepc of the branch in front of: ", behind_name(i)});
+        end
+        check_mem(32'h44C, 32'h1, "behind a misaligned branch: nothing executes");
+        check_mem(32'h450, 32'h1880, "misaligned branch: mstatus, mie to mpie");
         // Test 35
         check_mem(32'h16C, 32'h0, "branch target 2 KB away");
         check_mem(32'h170, 32'h0, "jal target 2 KB away");

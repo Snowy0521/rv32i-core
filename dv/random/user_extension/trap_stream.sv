@@ -10,7 +10,8 @@
 //                                            instruction with the loaded register in its rs1 field, or a
 //                                            write to mhartid, often with a register that holds 0, or a
 //                                            misaligned load or store, often with another exception behind it, or a
-//                                            jump or taken branch to a misaligned target, or such a branch that may
+//                                            jump or taken branch to a misaligned target, often with another
+//                                            one, a misaligned access, a jump or a load-use pair behind it, or such a branch that may
 //                                            not be taken and ecall or ebreak
 //           <3 instructions>                 anything, see add_wrong_path; sometimes a load-use pair first
 //   handler:
@@ -71,19 +72,29 @@ class trap_stream extends branch_stream_base;
       end
       7, 8, 9, 10: begin
         add_misaligned(base);
-        case ($urandom_range(0, 3))  // found in ID, in the same cycle as the older one in EX
+        case ($urandom_range(0, 4))  // found in ID, in the same cycle as the older one in EX
           0: add_plain($urandom_range(0, 1) ? ECALL : EBREAK);
           1: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
           2: begin  // one cycle later
             add_random(1);
             add_plain($urandom_range(0, 1) ? ECALL : EBREAK);
           end
+          3: add_jal(return_to);  // no exception, but also wants to change the PC
           default: ;
         endcase
       end
-      11, 12, 13: add_misaligned_target(base, return_to, .may_fall_through(0));
+      11, 12, 13: begin
+        add_misaligned_jump(base, return_to);
+        case ($urandom_range(0, 4))  // in EX while a branch in MEM finds out that it has an exception
+          0: add_misaligned(base);
+          1: add_misaligned_jump(base, return_to);
+          2: add_jal(return_to);
+          3: add_alu(add_rand_load(base));
+          default: ;
+        endcase
+      end
       14: begin
-        add_branch({return_to, "+2"}, .always_taken(0));
+        add_branch(misaligned_target(return_to), .always_taken(0));
         add_plain($urandom_range(0, 1) ? ECALL : EBREAK);
       end
     endcase

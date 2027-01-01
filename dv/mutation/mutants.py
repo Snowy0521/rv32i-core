@@ -1316,7 +1316,7 @@ MUTANTS = [
         desc="misaligned branch target: mcause is not 0",
         edits=[(CPU, "assign trap_cause = branch_misaligned ? 4'd0 : ex_mem_cause;",
                 'assign trap_cause = ex_mem_cause;')],
-        expect="killed", killer="[FAIL] mem[0x438] mcause: beq, target + 2", kind="operand",
+        expect="killed", killer="[FAIL] mem[0x4a8] mcause, target: beq", kind="operand",
         misses={"arch": NO_TARGET},
     ),
     dict(
@@ -1324,7 +1324,7 @@ MUTANTS = [
         desc="misaligned JALR target: mtval is PC + immediate",
         edits=[(CPU, 'ex_mem_pc_branch <= jump_ex ? jump_target_ex : pc_branch;',
                 'ex_mem_pc_branch <= pc_branch;')],
-        expect="killed", killer="[FAIL] mem[0x41c] mtval: jalr, target + 2", kind="operand",
+        expect="killed", killer="[FAIL] mem[0x48c] mtval, target: jalr", kind="operand",
         misses={"arch": NO_TARGET},
     ),
     dict(
@@ -1335,5 +1335,13 @@ MUTANTS = [
         expect="killed", killer="[FAIL] mem[0x440] misaligned targets: no rd written", kind="pipeline",
         misses={"arch": NO_TARGET},
         sva="a_trap_flushes",
+    ),
+    dict(
+        id="m151_younger_cause_2",
+        desc="a branch with a misaligned target, and a misaligned load or store behind it: mcause is that of the younger",
+        edits=[(CPU, "assign trap_cause = branch_misaligned ? 4'd0 : ex_mem_cause;",
+                "assign trap_cause = branch_misaligned ? (misaligned_ex ? cause_ex : 4'd0) : ex_mem_cause;")],
+        expect="killed", killer="[FAIL] mem[0x414] mcause of the branch in front of: misaligned lw", kind="priority",
+        misses={"arch": NO_TARGET},
     ),
 ]

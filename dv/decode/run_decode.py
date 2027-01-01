@@ -7,6 +7,8 @@ exception and cause, MRET. Tests with chosen encodings always leave some out, fo
 The decoder is a part of cpu.v and not a module. This script copies the lines between two comments of cpu.v into a module,
 puts 128 of them side by side, one per opcode, and builds that with decode_check.cpp, which has the expected answers.
 
+It checks what the decoder says, not what the core does with it: that is the job of Test 47 in tb_cpu.v.
+
 --mutants: also on every mutant in dv/mutation/mutants.py that changes these lines.
 """
 

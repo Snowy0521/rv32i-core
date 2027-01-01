@@ -178,20 +178,43 @@ class branch_stream_base extends riscv_rand_instr_stream;
     push_mem(instr, offset);
   endfunction
 
-  // A jump or branch to an address that is not a multiple of 4. JAL and branches: 2 behind target. JALR: near base, from
-  // add_region_la, often with an odd sum. may_fall_through = 1: also branches that may not be taken
-  function void add_misaligned_target(riscv_reg_t base, string target, bit may_fall_through);
-    riscv_instr jalr;
-    case ($urandom_range(0, 2))
-      0: add_jal({target, "+2"});
-      1: begin
-        jalr = riscv_instr::get_instr(JALR);
-        `DV_CHECK_RANDOMIZE_WITH_FATAL(jalr, rs1 == base; !(rd inside {cfg.reserved_regs, reserved_rd});)
-        jalr.imm_str = $sformatf("%0s+%0d", rand_offset(2), $urandom_range(2, 3));
-        instr_list.push_back(jalr);
+  // An address that is not a multiple of 4: 2 behind the label, or backward from the instruction itself (.). Nobody goes
+  // there, so no label is needed
+  function string misaligned_target(string label_name);
+    if ($urandom_range(0, 1)) return $sformatf(".-%0d", 4 * $urandom_range(0, 100) + 2);
+    return {label_name, "+2"};
+  endfunction
+
+  // A jump or taken branch to a misaligned target. The kinds take turns: each has to be checked on its own.
+  // base: from add_region_la. JALR goes near it, often with an odd sum
+  static int next_jump = 0;
+  function void add_misaligned_jump(riscv_reg_t base, string label_name);
+    riscv_instr_name_t names[10] = '{JAL, JALR, BEQ, BNE, BLT, BGE, BLTU, BGEU, JAL, JALR};
+    riscv_instr_name_t name = names[next_jump];
+    bit link = next_jump < 8;  // the last two: rd = x0
+    riscv_instr instr = riscv_instr::get_instr(name);
+    riscv_reg_t a = riscv_reg_t'($urandom_range(0, 31)), b = a;
+    next_jump = (next_jump + 1) % 10;
+    case (name)
+      JAL: begin
+        `DV_CHECK_RANDOMIZE_WITH_FATAL(instr, if (link) !(rd inside {cfg.reserved_regs, reserved_rd, ZERO}); else rd == ZERO;)
       end
-      2: add_branch({target, "+2"}, .always_taken(!may_fall_through));
+      JALR: begin
+        `DV_CHECK_RANDOMIZE_WITH_FATAL(instr,
+          rs1 == base;
+          if (link) !(rd inside {cfg.reserved_regs, reserved_rd, ZERO}); else rd == ZERO;
+        )
+      end
+      default: begin
+        // BEQ, BGE, BGEU: equal. The others: base is an address, 0x8..., so it is above 0 unsigned and below 0 signed
+        if (name inside {BNE, BLTU}) begin a = ZERO; b = base; end
+        if (name == BLT) begin a = base; b = ZERO; end
+        `DV_CHECK_RANDOMIZE_WITH_FATAL(instr, rs1 == a; rs2 == b;)
+        instr.branch_assigned = 1'b1;  // keep this target, riscv-dv would pick a random one
+      end
     endcase
+    instr.imm_str = name == JALR ? $sformatf("%0s+%0d", rand_offset(2), $urandom_range(2, 3)) : misaligned_target(label_name);
+    instr_list.push_back(instr);
   endfunction
 
   // Needs a valid mtvec and mepc if it can be executed. base: from add_region_la. target: a label near by
@@ -201,7 +224,8 @@ class branch_stream_base extends riscv_rand_instr_stream;
       0, 1, 2, 3: add_plain(names[$urandom_range(0, 2)]);
       4, 5, 6: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
       7, 8, 9: add_misaligned(base);
-      10, 11: add_misaligned_target(base, target, .may_fall_through(1));
+      10: add_misaligned_jump(base, target);
+      11: add_branch(misaligned_target(target), .always_taken(0));
     endcase
   endfunction
 
