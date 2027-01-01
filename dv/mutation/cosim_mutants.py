@@ -1,6 +1,6 @@
-"""Which mutants does a comparison with Spike find? Used by dv/random (--mutants).
+"""Do the assertions catch the mutants they were written for? Used by dv/random (--mutants), which is `make sva-mutants`.
 
-run_mutants.py asks the same about the directed testbenches. The mutant list is the same.
+A mutant without an `sva` field must be found too, by the comparison with Spike or by any assertion.
 """
 
 import shutil
@@ -16,14 +16,14 @@ def run(name, find, work_dir, mem_addr_bits, jobs, sim_name):
     where each one goes wrong. Prints the table.
 
     name: what the programs are called in the summary.
-    sim_name: tb_firmware.vvp or tb_firmware.sva, see cosim.build_tb. With assertions, a mutant with an `sva` field must be
-    caught by that assertion.
+    sim_name: the simulation with the assertions, see cosim.build_tb. A mutant with an `sva` field must be caught by
+    that assertion.
     Returns True if exactly the mutants with a known reason are missed.
     """
     rm.check_list(MUTANTS)
 
     def must_fire(m):
-        return sim_name.endswith(".sva") and "sva" in m
+        return "sva" in m
 
     def run_one(m):
         work = work_dir / m["id"]
@@ -52,9 +52,7 @@ def run(name, find, work_dir, mem_addr_bits, jobs, sim_name):
     print(f"\n{'mutant':<28}found by")
     count, errors, unexplained, stale, silent = 0, [], [], [], []
     for m, (found, error) in zip(MUTANTS, outcomes):
-        reason = m.get("misses", {}).get("random") or (m["note"] if m["expect"] == "survives" else None)
-        if must_fire(m):
-            reason = None  # `misses` is about the comparison with Spike; an assertion also sees time (m37)
+        reason = m["note"] if m["expect"] == "survives" else None
         if error:
             errors.append(m["id"])
             text = f"ERROR: {error}"

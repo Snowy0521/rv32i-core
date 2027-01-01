@@ -52,7 +52,7 @@ def check_list(mutants):
             errors.append(f"{m['id']}: a killed mutant needs a killer (else accidental kills go unnoticed)")
         if m["expect"] == "survives" and not m.get("note"):
             errors.append(f"{m['id']}: a surviving mutant needs a note saying why")
-        for suite in set(m.get("misses", {})) - {"random", "decode"}:
+        for suite in set(m.get("misses", {})) - {"decode"}:
             errors.append(f"{m['id']}: unknown suite {suite!r} in misses")
         for rel, _, _ in m["edits"]:
             if not rel.startswith("rtl/"):

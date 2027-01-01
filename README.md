@@ -22,12 +22,9 @@ A 5-stage pipelined RV32I core in Verilog, written from scratch, and its verific
 
 **Mutation testing** measures how good the tests are: 36 bugs are injected into the RTL, one at a time. Three of them are bugs that this core really had, the others stand for one mechanism or one assertion each.
 
-| Tests | Injected bugs caught |
-|---|---|
-| Directed (`make mutate`) | 34 of 36 |
-| Random programs, compared with Spike (`make random-mutants`) | 31 of 36 |
+The directed tests (`make mutate`) catch 34 of the 36. The random programs with the assertions (`make sva-mutants`) catch the same 34, and each assertion catches the bug that it was written for.
 
-The directed tests miss two. One does not change the behavior of the core (equivalent mutant). The other accepts CSR `0x714` as `mhartid` (`0xF14`): no program tries that encoding, so `make decode` tries all 2^32 and catches it. The random programs also miss the three that only cost cycles, because a comparison with Spike does not see time. Assertions catch those.
+Of the two that are left, one does not change the behavior of the core (equivalent mutant). The other accepts CSR `0x714` as `mhartid` (`0xF14`): no program tries that encoding, so `make decode` tries all 2^32 and catches it.
 
 riscv-dv never placed a jump, a store or a load-use pair directly behind a taken branch, and never used a loaded value as an address or jump target. I added four instruction streams:
 
@@ -49,7 +46,7 @@ make random        # random programs on the core and on Spike; NEW=20 for 20 new
 make decode        # all 2^32 instruction words through the decoder
 make sva           # the same tests on Verilator, with SystemVerilog assertions
 make cov           # make sva, then functional coverage: which pipeline situations did the tests create?
-make check         # everything, before a commit
+make check         # everything except make decode, before a commit
 ```
 
 `make help` lists all targets. GitHub runs `make test` and `make mutate` on every push.

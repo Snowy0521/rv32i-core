@@ -22,8 +22,8 @@ A run fails if any program mismatches, does not halt or cannot be generated, and
 programs did not contain the situations they are meant to create (see SITUATIONS): a regression
 that stopped generating hazards would otherwise keep passing.
 
---mutants also runs every mutant of dv/mutation/mutants.py on the same programs: which bugs would
-this regression have found?
+--mutants, with --sva, also runs every mutant of dv/mutation/mutants.py on the same programs: do the
+assertions catch them?
 
 Usage: run_random.py --riscv-dv DIR --uvm DIR --verilator PATH [--spike PATH] [--new N] [seed ...]
 """
@@ -409,7 +409,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("seeds", nargs="*", type=seed_arg, help="run these seeds (default: 1 to 8)")
     ap.add_argument("--new", type=int, default=0, metavar="N", help="run N new random seeds instead")
-    ap.add_argument("--mutants", action="store_true", help="also run the mutants on these programs")
+    ap.add_argument("--mutants", action="store_true", help="also run the mutants on these programs, needs --sva")
     ap.add_argument("--riscv-dv", type=Path, required=True, help="riscv-dv checkout")
     ap.add_argument("--uvm", type=Path, required=True, help="uvm-verilator checkout")
     ap.add_argument("--verilator", type=Path, required=True, help=f"Verilator at commit {VERILATOR_REV}")
@@ -420,6 +420,8 @@ def main():
                     help="simulate with Verilator, the assertions in dv/sva and the coverage in dv/cov")
     args = ap.parse_args()
     args.sim = WORK / ("tb_firmware.sva" if args.sva else "tb_firmware.vvp")
+    if args.mutants and not args.sva:
+        ap.error("--mutants needs --sva")
     if args.seeds and args.new:
         ap.error("give seeds or --new, not both")
     if args.new < 0:

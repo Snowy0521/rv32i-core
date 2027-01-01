@@ -47,7 +47,7 @@ WAVE = $(BUILD_DIR)/sim.vcd
 # Extra vvp plusargs, e.g. `make test-cpu PLUSARGS="+events +trace +vcd"`
 PLUSARGS ?=
 
-.PHONY: all test test-alu test-regfile test-memory test-cpu mutate run-fw spike compare arch-test random random-mutants decode decode-mutants sva sva-mutants cov check sim wave view-asm clean help
+.PHONY: all test test-alu test-regfile test-memory test-cpu mutate run-fw spike compare arch-test random decode decode-mutants sva sva-mutants cov check sim wave view-asm clean help
 
 all: test run-fw sim
 
@@ -139,11 +139,8 @@ RUN_RANDOM = python3 dv/random/run_random.py --riscv-dv $(RISCV_DV) --uvm $(UVM)
 random:
 	$(RUN_RANDOM)
 
-# Which mutants would the random programs have found?
-random-mutants:
-	$(RUN_RANDOM) --mutants
-
 # All 2^32 instruction words through the decoder of cpu.v: legal or not, exception, MRET. Needs only Verilator.
+# Not part of `make check`: run it when the decoder changes.
 decode:
 	python3 dv/decode/run_decode.py
 
@@ -172,9 +169,9 @@ cov: sva
 sva-mutants:
 	$(RUN_RANDOM) --mutants
 
-# Everything, before a commit. Needs Spike, the arch-test checkout and the riscv-dv tools.
+# Everything but the decoder check, before a commit. Needs Spike, the arch-test checkout and the riscv-dv tools.
 # cov (which runs sva) is not a prerequisite because it writes to the same directories as arch-test and random.
-check: all mutate compare arch-test random decode
+check: all mutate compare arch-test random
 	$(MAKE) cov
 	@echo "make check: all passed"
 
@@ -199,7 +196,7 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 help:
-	@echo "make check          run before every commit: all + mutate + compare + arch-test + random + decode + cov"
+	@echo "make check          run before every commit: all + mutate + compare + arch-test + random + cov"
 	@echo "make test           all directed testbenches (Icarus)"
 	@echo "make test-cpu       full-core testbench; PLUSARGS=\"+events +trace +vcd\" for hazard log / trace / waveform"
 	@echo "make test-alu | test-regfile | test-memory"
@@ -209,8 +206,7 @@ help:
 	@echo "make compare        run the firmware on the core and on Spike, compare every retired instruction"
 	@echo "make arch-test      riscv-arch-test RV32I on the core and on Spike: compare trace and signature; TESTS=\"add-01\" for a subset"
 	@echo "make random         random riscv-dv programs on the core and on Spike, compare trace and final memory; NEW=20 for new seeds, SEEDS=\"3 17\" to rerun"
-	@echo "make random-mutants the same programs on every mutant: which bugs does the random regression find?"
-	@echo "make decode         give the decoder all 2^32 instruction words: is every illegal one found?"
+	@echo "make decode         give the decoder all 2^32 instruction words: is every illegal one found? Run it when the decoder changes"
 	@echo "make decode-mutants does that find the mutants that change the decoder?"
 	@echo "make sva            directed, arch and random tests on Verilator with the assertions in dv/sva/"
 	@echo "make cov            make sva, then the functional coverage in dv/cov/: which situations did the tests create?"

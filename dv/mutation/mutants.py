@@ -14,8 +14,8 @@ Fields:
   killer  for killed mutants: text that must appear in the test output, so that the mutant
           is caught by the check written for it, not by accident
   note    for surviving mutants: why it is allowed to survive. ONLY_DECODE: make decode-mutants must find it
-  misses  for mutants that `make test` kills but another suite does not: {suite: why}. suite is "random"
-          (make random-mutants) or "decode" (make decode-mutants, only for mutants that change the decoder)
+  misses  for mutants that `make test` kills but another suite does not: {suite: why}. suite is "decode"
+          (make decode-mutants, only for mutants that change the decoder)
   sva     the assertion in dv/sva that must catch it in `make sva-mutants`
 
 Expected values come from the spec, worked out by hand, never from RTL output: a test and a
@@ -24,7 +24,6 @@ design that share one wrong idea pass together.
 
 ONLY_DECODE = "only make decode finds it: it tries every encoding, the programs only some"
 REG_NUMBER = "only the number of a register that is read, which make decode does not look at"
-ONLY_CYCLES = "only costs cycles, the results are right; a comparison with Spike does not see time"
 CPU = "rtl/cpu.v"
 ALU = "rtl/alu.v"
 CSR_FILE = "rtl/csr_file.v"
@@ -119,7 +118,7 @@ MUTANTS = [
                 "assign rs2_addr = uses_rs2 ? if_id_instruction[24:20] : 5'd0;",
                 "assign rs2_addr = if_id_instruction[24:20];")],
         expect="killed", killer="[FAIL] stalls: addi imm[4:0] = lw rd",
-        misses={"decode": REG_NUMBER, "random": ONLY_CYCLES},
+        misses={"decode": REG_NUMBER},
         sva="a_stall_needed",
     ),
     dict(
@@ -200,7 +199,6 @@ MUTANTS = [
                (CPU, "assign stall = id_ex_valid && id_ex_mem_to_reg &&",
                 "assign stall = flush_q || id_ex_valid && id_ex_mem_to_reg &&")],
         expect="killed", killer="[FAIL] cycles: branch taken",
-        misses={"random": ONLY_CYCLES},
         sva="a_redirect_cost",
     ),
     dict(
@@ -210,7 +208,6 @@ MUTANTS = [
         edits=[(CPU, "id_ex_valid && id_ex_mem_to_reg &&",
                 "id_ex_valid && id_ex_reg_write_enable && !jump_taken_ex &&")],
         expect="killed", killer="[FAIL] cycles: two forwarded operands",
-        misses={"random": ONLY_CYCLES},
         sva="a_bubble_reason",
     ),
     # Single instructions
