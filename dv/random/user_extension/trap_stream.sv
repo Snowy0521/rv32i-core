@@ -9,7 +9,9 @@
 //           ecall                            or: ebreak, an illegal instruction, or a load and an illegal
 //                                            instruction with the loaded register in its rs1 field, or a
 //                                            write to mhartid, often with a register that holds 0, or a
-//                                            misaligned load or store, often with another exception behind it
+//                                            misaligned load or store, often with another exception behind it, or a
+//                                            jump or taken branch to a misaligned target, or such a branch that may
+//                                            not be taken and ecall or ebreak
 //           <3 instructions>                 anything, see add_wrong_path; sometimes a load-use pair first
 //   handler:
 //           <1-3 random instructions>
@@ -51,11 +53,14 @@ class trap_stream extends branch_stream_base;
     add_csr_reg(CSRRW, MTVEC, h);
     add_random($urandom_range(0, 2));
     if ($urandom_range(0, 2) == 0) add_csr_reg(rand_csr_form(), MSTATUS, riscv_reg_t'($urandom_range(0, 31)));
-    case ($urandom_range(0, 9))
+    case ($urandom_range(0, 14))
       0: add_plain(ECALL);
       1: add_plain(EBREAK);
       2: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
-      3: add_illegal(base, $urandom_range(0, 1) ? illegal_word::STORE : illegal_word::ANY);  // if executed after all, it writes
+      3: begin  // would write memory, or have a misaligned target
+        int kinds[3] = '{illegal_word::STORE, illegal_word::JALR_FUNCT3, illegal_word::ANY};
+        add_illegal(base, kinds[$urandom_range(0, 2)]);
+      end
       4: add_illegal(add_rand_load(base));
       5, 6: begin
         andi = riscv_instr::get_instr(ANDI);
@@ -64,13 +69,22 @@ class trap_stream extends branch_stream_base;
         instr_list.push_back(andi);
         add_illegal(andi.rd, illegal_word::MHARTID_WRITE);
       end
-      7, 8, 9: begin
+      7, 8, 9, 10: begin
         add_misaligned(base);
         case ($urandom_range(0, 3))  // found in ID, in the same cycle as the older one in EX
           0: add_plain($urandom_range(0, 1) ? ECALL : EBREAK);
           1: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
+          2: begin  // one cycle later
+            add_random(1);
+            add_plain($urandom_range(0, 1) ? ECALL : EBREAK);
+          end
           default: ;
         endcase
+      end
+      11, 12, 13: add_misaligned_target(base, return_to, .may_fall_through(0));
+      14: begin
+        add_branch({return_to, "+2"}, .always_taken(0));
+        add_plain($urandom_range(0, 1) ? ECALL : EBREAK);
       end
     endcase
     add_behind(base, return_to);
@@ -110,7 +124,7 @@ class trap_stream extends branch_stream_base;
       4: add_jalr(base, 0);
       5: add_random(1);
       6: add_rand_csr();
-      7: add_trap(base);
+      7: add_trap(base, target);
     endcase
   endfunction
 

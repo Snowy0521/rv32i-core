@@ -15,11 +15,11 @@ class illegal_word extends riscv_instr;
   endfunction
 
   // The kinds take turns, from a random one on: with a random kind, 8 programs left some out
-  localparam int KINDS = 23, ANY = -1, STORE = 10, MHARTID_WRITE = 19;
+  localparam int KINDS = 23, ANY = -1, STORE = 10, JALR_FUNCT3 = 12, MHARTID_WRITE = 19;
   static int next_kind = -1;
 
   // a: number in the rs1 field, if the instruction that it looks like has one
-  // kind: STORE, MHARTID_WRITE, or ANY for the next one
+  // kind: STORE, JALR_FUNCT3, MHARTID_WRITE, or ANY for the next one
   function void pick(bit [4:0] a, int kind = ANY);
     bit [31:0] r = $urandom();
     bit [4:0] rd = r[4:0], rs2 = r[9:5];
@@ -46,19 +46,21 @@ class illegal_word extends riscv_instr;
       9: word = {r[31:20], a, 3'd7, rd, 7'h03};
       STORE: word = {f7, rs2, a, 3'($urandom_range(3, 7)), rd, 7'h23};
       11: word = {f7, rs2, a, r[10] ? 3'd2 : 3'd3, rd, 7'h63};         // branch
-      12: word = {r[31:20], a, 3'($urandom_range(1, 7)), rd, 7'h67};   // JALR
+      JALR_FUNCT3: word = {r[31:20], a, 3'($urandom_range(1, 7)), rd, 7'h67};
       13: word = {r[31:20], a, 3'($urandom_range(2, 7)), rd, 7'h0F};   // FENCE
       14: word = {r[31:20], a, 3'd4, rd, 7'h73};                       // SYSTEM
       15: word = 32'h1020_0073;                                        // SRET
       16: word = {12'h302, 5'd0, 3'd0, 5'($urandom_range(1, 31)), 7'h73};  // MRET with rd
-      17, 18: begin                                                    // a CSR that does not exist
+      17, 18: begin                                                    // a CSR that does not exist, 18: only read
         case ($urandom_range(0, 3))
           0: csr = $urandom_range('h000, 'h2FF);
           1: csr = $urandom_range('h400, 'h79F);
           2: csr = $urandom_range('h800, 'hAFF);
           3: csr = $urandom_range('hC00, 'hF10);
         endcase
-        word = {csr, r[20] ? 5'd0 : a, csr_forms[$urandom_range(0, 5)], rd, 7'h73};
+        f3 = csr_forms[$urandom_range(0, 5)];
+        if (kind == 18) word = {csr, 5'd0, f3 | 3'd2, rd, 7'h73};
+        else word = {csr, a, f3, rd, 7'h73};
       end
       MHARTID_WRITE: begin                                             // mhartid is read-only
         f3 = csr_forms[$urandom_range(0, 5)];

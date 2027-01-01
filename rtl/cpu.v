@@ -63,7 +63,7 @@ module cpu #(
     logic        id_ex_reg_write_enable;
 
     // EX/MEM Pipeline Register
-    logic [31:0] ex_mem_pc_branch;
+    logic [31:0] ex_mem_pc_branch; // target of a branch; of a jump only for mtval
     logic [31:0] ex_mem_alu_result;
     logic [31:0] ex_mem_rs2_data; // For store instruction
     logic [31:0] ex_mem_pc_plus4;
@@ -111,23 +111,28 @@ module cpu #(
     assign pc_plus4 = pc + 32'd4;
 
     // Jump in EX Stage
-    logic        jump_taken_ex;
+    logic        jump_ex;         // there is a jump in EX
     logic [31:0] jump_target_ex;
+    logic        jump_misaligned; // its target is not a multiple of 4: the jump has an exception and does not jump
+    logic        jump_taken_ex;
 
     always_comb begin
-        jump_taken_ex = 1'b0;
+        jump_ex = 1'b0;
         jump_target_ex = 32'b0;
 
         if (id_ex_valid && !id_ex_exception) begin // an illegal JALR must not jump
             if(id_ex_opcode == OPCODE_JAL) begin
-                jump_taken_ex = 1'b1;
+                jump_ex = 1'b1;
                 jump_target_ex = id_ex_pc + id_ex_imm;
             end else if (id_ex_opcode == OPCODE_JALR) begin
-                jump_taken_ex = 1'b1;
+                jump_ex = 1'b1;
                 jump_target_ex = (alu_a + id_ex_imm) & ~32'b1;
             end
         end
     end
+
+    assign jump_misaligned = jump_ex && jump_target_ex[1]; // bit 0 is always 0
+    assign jump_taken_ex   = jump_ex && !jump_misaligned;
 
     // Branch logic in MEM stage
     logic branch_condition_met;
@@ -145,6 +150,12 @@ module cpu #(
             endcase
         end
     end
+
+    // The target of a branch only counts if the branch is taken, so this exception is found here and not in EX
+    logic target_misaligned;
+    logic branch_misaligned;
+    assign target_misaligned = ex_mem_pc_branch[1];
+    assign branch_misaligned = branch_condition_met && target_misaligned;
 
     assign flush = jump_taken_ex || branch_condition_met || trap_mem || mret_mem;
 
@@ -501,7 +512,7 @@ module cpu #(
     );
 
     // Loads and stores: the address must be a multiple of the width. Known here, in EX, at the earliest. An illegal
-    // instruction has no memory enable, so an instruction never has two exceptions.
+    // instruction has no memory enable and is no jump, so an instruction never has two exceptions.
     logic       misaligned;    // for this width
     logic       misaligned_ex; // there is a load or store with such an address in EX
     logic       exception_ex;
@@ -514,8 +525,12 @@ module cpu #(
         endcase
     end
     assign misaligned_ex = (id_ex_mem_read_enable || id_ex_mem_write_enable) && misaligned;
-    assign exception_ex  = id_ex_exception || misaligned_ex;
-    assign cause_ex      = !misaligned_ex ? id_ex_cause : id_ex_mem_write_enable ? 4'd6 : 4'd4;
+    assign exception_ex  = id_ex_exception || misaligned_ex || jump_misaligned;
+    always_comb begin
+        if (jump_misaligned)    cause_ex = 4'd0;
+        else if (misaligned_ex) cause_ex = id_ex_mem_write_enable ? 4'd6 : 4'd4;
+        else                    cause_ex = id_ex_cause;
+    end
 
     // EX/MEM Pipeline Register Update
     always_ff @(posedge clk) begin
@@ -549,7 +564,7 @@ module cpu #(
             ex_mem_mem_write_enable <= 1'b0;
             ex_mem_reg_write_enable <= 1'b0;
         end else begin
-            ex_mem_pc_branch <= pc_branch;
+            ex_mem_pc_branch <= jump_ex ? jump_target_ex : pc_branch;
             ex_mem_alu_result <= alu_result;
             ex_mem_rs2_data <= alu_b_fwd; // Store data must be the forwarded rs2
             ex_mem_zero <= alu_zero;
@@ -700,9 +715,12 @@ module cpu #(
     // register that holds 0 they still write, which is illegal for a read-only CSR.
     assign csr_we = ex_mem_valid && ex_mem_is_csr && (ex_mem_funct3[1:0] == 2'b01 || rs1_field != 5'd0);
 
+    logic [3:0]  trap_cause; // for mcause
     logic [31:0] trap_value; // for mtval
+    assign trap_cause = branch_misaligned ? 4'd0 : ex_mem_cause;
     always_comb begin
-        case (ex_mem_cause)
+        case (trap_cause)
+            4'd0:    trap_value = ex_mem_pc_branch;   // misaligned jump or branch target: the target
             4'd2:    trap_value = ex_mem_instruction; // illegal instruction: its encoding
             4'd3:    trap_value = ex_mem_pc;          // EBREAK: its address
             4'd4, 4'd6: trap_value = ex_mem_alu_result; // misaligned load, store: the address of the access
@@ -719,7 +737,7 @@ module cpu #(
         .rdata(csr_rdata),
         .trap(trap_mem),
         .trap_pc(ex_mem_pc),
-        .trap_cause(ex_mem_cause),
+        .trap_cause(trap_cause),
         .trap_value(trap_value),
         .mret(mret_mem),
         .trap_target(mtvec),
@@ -728,7 +746,7 @@ module cpu #(
 
     // Exceptions take effect in MEM: every branch in front is decided by now, and nothing behind it has written
     // memory or a CSR yet. The marks came with the instruction and are gone if it was flushed.
-    assign trap_mem = ex_mem_valid && ex_mem_exception;
+    assign trap_mem = ex_mem_valid && (ex_mem_exception || branch_misaligned);
     assign mret_mem = ex_mem_valid && ex_mem_is_mret;
 
     // MEM/WB Pipeline Register Update

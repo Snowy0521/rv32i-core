@@ -29,6 +29,8 @@ MISSES = {
         "cg_illegal.behind_load.stall": "the job of the random programs",
         "cg_misaligned_flushed.behind.trap": "the same",
         "cg_misaligned_flushed.behind.mret": "the same",
+        "cg_target_flushed.behind.trap": "the same",
+        "cg_target_flushed.behind.mret": "the same",
     },
     "arch_test": {
         "cg_depend.*": "one instruction per test: the operands come from the same few code patterns",
@@ -38,6 +40,9 @@ MISSES = {
         "cg_illegal.*": "the same",
         "cg_misaligned.*": "the same",
         "cg_misaligned_flushed.*": "the same",
+        "cg_target.*": "the same",
+        "cg_target_flushed.*": "the same",
+        "cg_jalr.misaligned.*": "the same",
         "cg_control.control.branch_jump": "no jump directly behind a taken branch",
         "cg_control.control.stall": "no load is followed directly by an instruction that uses it",
         "cg_control.control.stall_branch": "the same",

@@ -57,6 +57,7 @@ NOT_ALONE = "uses a signal from outside the decoder, so the decoder cannot be bu
 NO_CSR = "no CSR instructions in the programs"
 NO_TRAP = "no exceptions in the programs"
 NO_MISALIGNED = "no misaligned loads and stores in the programs"
+NO_TARGET = "no misaligned jump or branch targets in the programs"
 NO_ILLEGAL = "no illegal instructions in the programs"
 CSR_FILE = "rtl/csr_file.v"
 CPU = "rtl/cpu.v"
@@ -915,7 +916,7 @@ MUTANTS = [
     dict(
         id="m99_trap_in_id",
         desc="ECALL and EBREAK take effect in ID: also on the wrong path, and before older instructions are done",
-        edits=[(CPU, 'assign trap_mem = ex_mem_valid && ex_mem_exception;',
+        edits=[(CPU, 'assign trap_mem = ex_mem_valid && (ex_mem_exception || branch_misaligned);',
                 'assign trap_mem = if_id_valid && exception;')],
         expect="killed", killer="[FAIL] mem[0x254] ecall, ebreak, mret on the wrong path", kind="pipeline",
     ),
@@ -924,7 +925,7 @@ MUTANTS = [
         desc="a taken branch does not remove the exception mark of the instruction in EX",
         edits=[(CPU, "            ex_mem_exception <= 1'b0;\n            ex_mem_mem_read_enable <= 1'b0;\n            ex_mem_mem_write_enable <= 1'b0;\n            ex_mem_reg_write_enable <= 1'b0;\n        end else begin",
                 "            ex_mem_exception <= id_ex_exception;\n            ex_mem_mem_read_enable <= 1'b0;\n            ex_mem_mem_write_enable <= 1'b0;\n            ex_mem_reg_write_enable <= 1'b0;\n        end else begin"),
-               (CPU, 'assign trap_mem = ex_mem_valid && ex_mem_exception;',
+               (CPU, 'assign trap_mem = ex_mem_valid && (ex_mem_exception || branch_misaligned);',
                 'assign trap_mem = ex_mem_exception;')],
         expect="killed", killer="[FAIL] mem[0x254] ecall, ebreak, mret on the wrong path", kind="pipeline",
         misses={"arch": NO_TRAP},
@@ -1076,11 +1077,11 @@ MUTANTS = [
     ),
     dict(
         id="m119_illegal_jump",
-        desc="an illegal JALR jumps. Its exception wins one cycle later, so only the address on the instruction bus is wrong",
+        desc="an illegal JALR jumps. Its exception wins one cycle later, so mostly only the address on the instruction bus is wrong. With a misaligned target it also has the wrong mcause",
         edits=[(CPU, 'if (id_ex_valid && !id_ex_exception) begin',
                 'if (id_ex_valid) begin')],
         expect="killed", killer="[FAIL] illegal jalr does not change the pc", kind="pipeline",
-        misses={"arch": NO_ILLEGAL, "random": "the comparison with Spike sees only what retires; the assertion finds it"},
+        misses={"arch": NO_ILLEGAL},
         sva="a_redirect_cost",
     ),
     dict(
@@ -1167,7 +1168,7 @@ MUTANTS = [
     dict(
         id="m130_younger_cause",
         desc="two exceptions: mcause is that of the younger instruction in EX, which was found first",
-        edits=[(CPU, '.trap_cause(ex_mem_cause),',
+        edits=[(CPU, '.trap_cause(trap_cause),',
                 '.trap_cause(id_ex_exception ? id_ex_cause : ex_mem_cause),')],
         expect="killed", killer="[FAIL] mem[0x3f0] three exceptions: mcause of the oldest", kind="priority",
         misses={"arch": NO_TRAP},
@@ -1175,7 +1176,7 @@ MUTANTS = [
     dict(
         id="m131_misaligned_in_ex",
         desc="a misaligned load or store takes effect in EX, also on the wrong path",
-        edits=[(CPU, 'assign trap_mem = ex_mem_valid && ex_mem_exception;',
+        edits=[(CPU, 'assign trap_mem = ex_mem_valid && (ex_mem_exception || branch_misaligned);',
                 'assign trap_mem = (ex_mem_valid && ex_mem_exception) || misaligned_ex;')],
         expect="killed", killer="[FAIL] mem[0x3f8] misaligned accesses on the wrong path", kind="pipeline",
         misses={"arch": NO_MISALIGNED},
@@ -1257,5 +1258,82 @@ MUTANTS = [
         edits=[(CPU, "            default:       illegal = 1'b1;",
                 "            7'h57:         illegal = 1'b0;\n            default:       illegal = 1'b1;")],
         expect="survives", note=ONLY_DECODE, kind="decode",
+    ),
+    # Misaligned jump and branch targets
+    dict(
+        id="m142_jal_target",
+        desc="a misaligned JAL target is not detected",
+        edits=[(CPU, 'assign jump_misaligned = jump_ex && jump_target_ex[1];',
+                'assign jump_misaligned = jump_ex && jump_target_ex[1] && id_ex_opcode == OPCODE_JALR;')],
+        expect="killed", killer="[FAIL] misaligned retired PC", kind="stuck",
+        misses={"arch": NO_TARGET},
+        sva="a_pc_aligned",
+    ),
+    dict(
+        id="m143_jalr_target",
+        desc="a misaligned JALR target is not detected",
+        edits=[(CPU, 'assign jump_misaligned = jump_ex && jump_target_ex[1];',
+                'assign jump_misaligned = jump_ex && jump_target_ex[1] && id_ex_opcode == OPCODE_JAL;')],
+        expect="killed", killer="[FAIL] misaligned retired PC", kind="stuck",
+        misses={"arch": NO_TARGET},
+        sva="a_pc_aligned",
+    ),
+    dict(
+        id="m144_branch_target",
+        desc="a misaligned branch target is not detected",
+        edits=[(CPU, 'assign branch_misaligned = branch_condition_met && target_misaligned;',
+                "assign branch_misaligned = 1'b0 && target_misaligned;")],
+        expect="killed", killer="[FAIL] misaligned retired PC", kind="stuck",
+        misses={"arch": NO_TARGET},
+        sva="a_pc_aligned",
+    ),
+    dict(
+        id="m145_target_not_taken",
+        desc="a branch with a misaligned target has an exception even if it is not taken",
+        edits=[(CPU, 'assign branch_misaligned = branch_condition_met && target_misaligned;',
+                'assign branch_misaligned = ex_mem_valid && ex_mem_branch && target_misaligned;')],
+        expect="killed", killer="[FAIL] mem[0x444] misaligned target, branch not taken", kind="decode",
+        misses={"arch": NO_TARGET},
+    ),
+    dict(
+        id="m146_jalr_bit_0",
+        desc="JALR looks at bit 0 of the target too, before it is cleared",
+        edits=[(CPU, 'assign jump_misaligned = jump_ex && jump_target_ex[1];',
+                'assign jump_misaligned = jump_ex && (jump_target_ex[1] || (id_ex_opcode == OPCODE_JALR && (alu_a[0] ^ id_ex_imm[0])));')],
+        expect="killed", killer="[FAIL] PC went backwards", kind="boundary",
+    ),
+    dict(
+        id="m147_jump_anyway",
+        desc="a jump with a misaligned target jumps. Its exception wins one cycle later, so only the address on the instruction bus is wrong",
+        edits=[(CPU, 'assign jump_taken_ex   = jump_ex && !jump_misaligned;',
+                'assign jump_taken_ex   = jump_ex;')],
+        expect="killed", killer="[FAIL] misaligned targets are not fetched", kind="pipeline",
+        misses={"arch": NO_TARGET, "random": "the comparison with Spike sees only what retires; the assertion finds it"},
+        sva="a_pc_aligned",
+    ),
+    dict(
+        id="m148_target_cause",
+        desc="misaligned branch target: mcause is not 0",
+        edits=[(CPU, "assign trap_cause = branch_misaligned ? 4'd0 : ex_mem_cause;",
+                'assign trap_cause = ex_mem_cause;')],
+        expect="killed", killer="[FAIL] mem[0x438] mcause: beq, target + 2", kind="operand",
+        misses={"arch": NO_TARGET},
+    ),
+    dict(
+        id="m149_target_mtval",
+        desc="misaligned JALR target: mtval is PC + immediate",
+        edits=[(CPU, 'ex_mem_pc_branch <= jump_ex ? jump_target_ex : pc_branch;',
+                'ex_mem_pc_branch <= pc_branch;')],
+        expect="killed", killer="[FAIL] mem[0x41c] mtval: jalr, target + 2", kind="operand",
+        misses={"arch": NO_TARGET},
+    ),
+    dict(
+        id="m150_target_link",
+        desc="a jump with a misaligned target writes the return address to rd",
+        edits=[(CPU, 'mem_wb_valid <= ex_mem_valid && !trap_mem;',
+                "mem_wb_valid <= ex_mem_valid && !(trap_mem && trap_cause != 4'd0);")],
+        expect="killed", killer="[FAIL] mem[0x440] misaligned targets: no rd written", kind="pipeline",
+        misses={"arch": NO_TARGET},
+        sva="a_trap_flushes",
     ),
 ]

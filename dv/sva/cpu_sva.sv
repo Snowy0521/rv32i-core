@@ -99,9 +99,10 @@ module cpu_sva (
         else $error("stall behind a load or CSR read of x%0d, but 0x%h does not read it", $past(wb_rd, 2), mem_wb_instruction);
 
     // A branch is decided in MEM, so the three instructions behind it (IF, ID, EX) are on the wrong path
-    // and become bubbles. The branch itself is on the right path and retires.
+    // and become bubbles. The branch itself is on the right path and retires, unless its target is misaligned: then it
+    // has an exception, see a_trap_flushes.
     a_branch_flushes: assert property (@(posedge clk) disable iff (reset)
-        branch_condition_met |=> !if_id_valid && !id_ex_valid && !ex_mem_valid && mem_wb_valid)
+        branch_condition_met && !trap_mem |=> !if_id_valid && !id_ex_valid && !ex_mem_valid && mem_wb_valid)
         else $error("taken branch, then valid in ID EX MEM WB = %b%b%b%b, not 0001",
                     if_id_valid, id_ex_valid, ex_mem_valid, mem_wb_valid);
 
@@ -144,6 +145,12 @@ module cpu_sva (
         $past(wb_is_late) || $past(wb_is_jump) || $past(branch_condition_met || mret_mem, 2) ||
         $past(trap_mem))
         else $error("empty cycle in WB behind 0x%h, which is no load, CSR instruction, jump, taken branch or MRET", $past(mem_wb_instruction));
+
+    // Always true, in every cycle, so there is no implication. A jump to a misaligned target has an exception and must not
+    // move the PC there. If it does, the exception corrects that one cycle later, and every result is right.
+    a_pc_aligned: assert property (@(posedge clk) disable iff (reset)
+        pc[1:0] == 2'b00)
+        else $error("PC 0x%h is not a multiple of 4", pc);
 
     // x0 always reads 0, also right behind an instruction with rd = x0, whose result must not be forwarded.
     // Checked after forwarding: id_ex_rs1_data comes from the register file and is 0 even if forwarding is wrong.

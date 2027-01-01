@@ -178,13 +178,30 @@ class branch_stream_base extends riscv_rand_instr_stream;
     push_mem(instr, offset);
   endfunction
 
-  // Needs a valid mtvec and mepc if it can be executed. base: from add_region_la
-  function void add_trap(riscv_reg_t base);
+  // A jump or branch to an address that is not a multiple of 4. JAL and branches: 2 behind target. JALR: near base, from
+  // add_region_la, often with an odd sum. may_fall_through = 1: also branches that may not be taken
+  function void add_misaligned_target(riscv_reg_t base, string target, bit may_fall_through);
+    riscv_instr jalr;
+    case ($urandom_range(0, 2))
+      0: add_jal({target, "+2"});
+      1: begin
+        jalr = riscv_instr::get_instr(JALR);
+        `DV_CHECK_RANDOMIZE_WITH_FATAL(jalr, rs1 == base; !(rd inside {cfg.reserved_regs, reserved_rd});)
+        jalr.imm_str = $sformatf("%0s+%0d", rand_offset(2), $urandom_range(2, 3));
+        instr_list.push_back(jalr);
+      end
+      2: add_branch({target, "+2"}, .always_taken(!may_fall_through));
+    endcase
+  endfunction
+
+  // Needs a valid mtvec and mepc if it can be executed. base: from add_region_la. target: a label near by
+  function void add_trap(riscv_reg_t base, string target);
     riscv_instr_name_t names[3] = '{ECALL, EBREAK, MRET};
-    case ($urandom_range(0, 9))
-      0, 1, 2, 3, 4: add_plain(names[$urandom_range(0, 2)]);
-      5, 6, 7: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
-      8, 9: add_misaligned(base);
+    case ($urandom_range(0, 11))
+      0, 1, 2, 3: add_plain(names[$urandom_range(0, 2)]);
+      4, 5, 6: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
+      7, 8, 9: add_misaligned(base);
+      10, 11: add_misaligned_target(base, target, .may_fall_through(1));
     endcase
   endfunction
 

@@ -94,9 +94,9 @@ STREAMS = [
     ("branch_then_jump_stream", 30),                # user_extension/
     ("redirect_then_mem_stream", 60),               # user_extension/
     ("loaded_value_stream", 40),                    # user_extension/
-    ("wrong_path_stream", 60),                      # user_extension/
+    ("wrong_path_stream", 90),                      # user_extension/
     ("csr_stream", 40),                             # user_extension/
-    ("trap_stream", 80),                            # user_extension/
+    ("trap_stream", 110),                           # user_extension/
 ]
 
 VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module", "riscv_instr_gen_tb_top",
@@ -108,7 +108,7 @@ VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module"
 # some uses never happened. trap: ECALL or EBREAK. They and the next two are not in the trace themselves.
 SITUATIONS = ("lu-alu", "lu-ld-base", "lu-st-base", "lu-st-data", "lu-branch", "lu-jalr",
               "lu-csr", "csr-use", "br+jal", "br+jalr", "br+store", "br+load-use", "br+csr", "jump+store",
-              "trap", "illegal", "misaligned", "mret")
+              "trap", "illegal", "misaligned", "mis-target", "mret")
 
 
 class Result(NamedTuple):
@@ -255,6 +255,8 @@ def exception_kind(insn):
     if insn in (ECALL, EBREAK):
         return "trap"
     opcode, funct3 = insn & 0x7F, insn >> 12 & 7
+    if opcode == 0x6F or opcode == 0x67 and funct3 == 0 or opcode == 0x63 and funct3 not in (2, 3):
+        return "mis-target"
     legal = opcode == 0x03 and funct3 in (1, 2, 5) or opcode == 0x23 and funct3 in (1, 2)
     return "misaligned" if legal else "illegal"
 

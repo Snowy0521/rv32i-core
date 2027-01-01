@@ -11,6 +11,7 @@ module cpu_cov (
     input logic branch_condition_met, // the branch in MEM is taken
     input logic trap_mem,             // the instruction in MEM has an exception
     input logic mret_mem,             // there is an MRET in MEM
+    input logic ex_mem_valid,         // there is an instruction in MEM, not a bubble
     input logic [31:0] ex_mem_instruction,
     input logic [31:0] ex_mem_alu_result, // load, store: the address; illegal CSR instruction: rs1
     input logic [31:0] alu_result,        // the same in EX
@@ -151,6 +152,11 @@ module cpu_cov (
         sum: coverpoint jalr_sum[0] {
             bins even = {1'b0};
             bins odd  = {1'b1};
+        }
+        // Bit 1 decides whether the target is misaligned, with and without bit 0
+        misaligned: coverpoint jalr_sum[1:0] {
+            bins even = {2'b10};
+            bins odd  = {2'b11};
         }
     endgroup
 
@@ -456,6 +462,7 @@ module cpu_cov (
         if (reason != LEGAL)                         trap_what = 3'd3;
         else if (ex_mem_instruction[6:0] == LOAD)    trap_what = 3'd4;
         else if (ex_mem_instruction[6:0] == STORE)   trap_what = 3'd5;
+        else if (ex_mem_instruction[6:0] inside {BRANCH, JAL, JALR}) trap_what = 3'd6;
         else if (mret_mem)                           trap_what = 3'd2;
         else trap_what = ex_mem_instruction[20] ? 3'd1 : 3'd0;
     end
@@ -471,7 +478,7 @@ module cpu_cov (
     covergroup cg_trap;
         what: coverpoint trap_what {
             bins ecall = {3'd0}; bins ebreak = {3'd1}; bins mret = {3'd2}; bins illegal_insn = {3'd3};
-            bins misaligned_load = {3'd4}; bins misaligned_store = {3'd5};
+            bins misaligned_load = {3'd4}; bins misaligned_store = {3'd5}; bins misaligned_target = {3'd6};
         }
         // What the younger instruction in EX wants. MEM must win
         against: coverpoint {stall, jump_taken_ex} {
@@ -548,6 +555,30 @@ module cpu_cov (
         }
     endgroup
 
+    // Jump or branch to a misaligned target. The offset of a branch and of JAL is even, so its bit 1 decides
+    logic [1:0] target_in_mem; // a branch: 0 if its target is aligned
+    assign target_in_mem = !ex_mem_valid || why_illegal(ex_mem_instruction) != LEGAL || ex_mem_instruction[6:0] != BRANCH ||
+                           !ex_mem_instruction[8] ? 2'd0 : branch_condition_met ? 2'd1 : 2'd2;
+
+    covergroup cg_target;
+        jump: coverpoint ex_mem_instruction[6:0] iff (trap_mem && reason == LEGAL) {
+            bins jal = {JAL}; bins jalr = {JALR};
+        }
+        // Not taken: no exception
+        branch: coverpoint target_in_mem { bins taken = {2'd1}; bins not_taken = {2'd2}; }
+    endgroup
+
+    // In EX, but on the wrong path of the branch, exception or MRET in MEM
+    logic target_in_ex;
+    assign target_in_ex = id_ex_valid && why_illegal(id_ex_instruction) == LEGAL &&
+                          (id_ex_opcode == JALR ? jalr_sum[1] : id_ex_opcode inside {JAL, BRANCH} && id_ex_imm[1]);
+
+    covergroup cg_target_flushed;
+        behind: coverpoint {branch_condition_met, trap_mem, mret_mem} iff (target_in_ex) {
+            wildcard bins branch = {3'b1?0}; bins trap = {3'b010}; bins mret = {3'b001};
+        }
+    endgroup
+
     cg_control control_cov = new;
     cg_forward forward_cov = new;
     cg_branch  branch_cov  = new;
@@ -562,6 +593,8 @@ module cpu_cov (
     cg_illegal illegal_cov = new;
     cg_misaligned misaligned_cov = new;
     cg_misaligned_flushed misaligned_flushed_cov = new;
+    cg_target  target_cov  = new;
+    cg_target_flushed target_flushed_cov = new;
     cg_flush   flush_cov   = new;
 
     task automatic sample_flush(input position_t position, input logic [6:0] op);
@@ -577,6 +610,8 @@ module cpu_cov (
     always @(posedge clk) begin
         if (!reset) begin
             control_cov.sample();
+            target_cov.sample();
+            target_flushed_cov.sample();
             if (id_ex_valid && !(branch_condition_met || trap_mem || mret_mem)) begin
                 forward_cov.sample();
                 if (id_ex_branch) branch_cov.sample();

@@ -16,7 +16,9 @@ module tb_cpu;
     int cycles = 0; // Cycles since reset was released
 
     // Instantiate CPU
-    cpu uut (
+    localparam int MEM_ADDR_BITS = 14; // 16 KB each for instructions and data
+    localparam int MEM_WORDS = 1 << (MEM_ADDR_BITS - 2);
+    cpu #(.MEM_ADDR_BITS(MEM_ADDR_BITS)) uut (
         .clk(clk),
         .reset(reset)
     );
@@ -323,6 +325,26 @@ module tb_cpu;
             default: return $sformatf("sw, address + %0d", misaligned_addr(i) % 4);
         endcase
     endfunction
+    // Test 57: jumps and a taken branch to the address x11 + 2, two instructions further down
+    localparam int N_TARGETS = 4;
+    function automatic logic [31:0] target_insn(input int i);
+        case (i)
+            0:       return JAL(29, 10);
+            1:       return JALR(29, 11, 2);
+            2:       return JALR(29, 11, 3); // bit 0 is cleared first
+            default: return BEQ(0, 0, 10);
+        endcase
+    endfunction
+    function automatic string target_name(input int i);
+        case (i)
+            0:       return "jal, target + 2";
+            1:       return "jalr, target + 2";
+            2:       return "jalr, target + 3";
+            default: return "beq, target + 2";
+        endcase
+    endfunction
+    int target_inst [0:N_TARGETS-1];
+    int misaligned_fetches = 0; // cycles in which the PC was not a multiple of 4
     logic [31:0] alu_link;    // Test 53: a return address
     int misaligned_reads = 0; // cycles in which the memory was read at 0x3E0 to 0x3E7
     int older_inst;           // Test 51
@@ -343,11 +365,11 @@ module tb_cpu;
     endtask
 
     // Tests 32 and 39: the cycle in which each instruction retired, by its number in the program
-    int          retire_cycle [0:2047];
+    int          retire_cycle [0:MEM_WORDS-1];
     int          cost_test, csr_cost_test; // number of the first instruction of Tests 32 and 39
 
     // Test 41: did the instruction write a CSR? Not visible in a register: writing the old value back changes nothing.
-    logic        wrote_csr [0:2047];
+    logic        wrote_csr [0:MEM_WORDS-1];
     int          csr_we_test;
     logic        wb_csr_we = 0;
     always @(posedge clk) wb_csr_we <= uut.csr_we; // written in MEM, so one cycle before it retires
@@ -363,7 +385,7 @@ module tb_cpu;
 
     // addr is a byte address
     task automatic check_mem(input logic [31:0] addr, input logic [31:0] expected, input string name);
-        check(uut.data_memory.mem[addr[12:2]], expected, $sformatf("mem[0x%0h] %s", addr, name));
+        check(uut.data_memory.mem[addr[MEM_ADDR_BITS-1:2]], expected, $sformatf("mem[0x%0h] %s", addr, name));
     endtask
 
     task automatic display_pipeline_state();
@@ -454,16 +476,19 @@ module tb_cpu;
             if (uut.stall && uut.if_id_pc == lui_stall_pc) stalls_at_lui_stall_pc++;
             if (uut.flush) flush_cycles++;
             if (uut.pc == 32'hFFFF_FFFC) illegal_jumps++;
+            if (uut.pc[1:0] != 2'b00) misaligned_fetches++;
             if (wb_csr_we && !uut.mem_wb_valid) lost_csr_writes++;
             if (uut.data_memory.mem_read && uut.data_memory.addr[31:3] == 'h3E0 / 8) misaligned_reads++;
             if (uut.mem_wb_valid) begin
                 // RV32I without C: every retired PC is 4-byte aligned
-                if (uut.mem_wb_pc_plus4[1:0] != 2'b00)
-                    $fatal(1, "misaligned retired PC: 0x%h", uut.mem_wb_pc_plus4 - 4);
+                if (uut.mem_wb_pc_plus4[1:0] != 2'b00) begin
+                    $display("[FAIL] misaligned retired PC: 0x%h", uut.mem_wb_pc_plus4 - 4);
+                    test_failed++;
+                    pc_escaped = 1;
                 // Every instruction was emitted at 0..halt_pc, so a larger PC means a wrong jump
                 // into empty memory. Not $fatal: check_results must still run and print the
                 // check written for that bug (e.g. a mutant's killer).
-                if (uut.mem_wb_pc_plus4 - 4 > halt_pc) begin
+                end else if (uut.mem_wb_pc_plus4 - 4 > halt_pc) begin
                     $display("[FAIL] PC out of program: retired pc=0x%h > halt_pc=0x%h",
                              uut.mem_wb_pc_plus4 - 4, halt_pc);
                     test_failed++;
@@ -476,8 +501,8 @@ module tb_cpu;
                 end else if (uut.mem_wb_pc_plus4 == halt_pc + 4) halted = 1;
                 else begin
                     retired++;
-                    retire_cycle[uut.mem_wb_pc_plus4[12:2] - 1] = cycles;
-                    wrote_csr[uut.mem_wb_pc_plus4[12:2] - 1] = wb_csr_we;
+                    retire_cycle[uut.mem_wb_pc_plus4[MEM_ADDR_BITS-1:2] - 1] = cycles;
+                    wrote_csr[uut.mem_wb_pc_plus4[MEM_ADDR_BITS-1:2] - 1] = wb_csr_we;
                     last_retired_pc_plus4 = uut.mem_wb_pc_plus4;
                 end
             end
@@ -487,7 +512,7 @@ module tb_cpu;
     // ==================================== Test Program ====================================
     task automatic load_program();
         // Start from empty memories so bin/firmware.img doesn't leak into the test
-        for (int i = 0; i < 2048; i++) begin
+        for (int i = 0; i < MEM_WORDS; i++) begin
             uut.instruction_memory.mem[i] = 32'b0;
             uut.data_memory.mem[i] = 32'b0;
         end
@@ -1111,6 +1136,45 @@ module tb_cpu;
         emit(SW(29, 'h408, 0));
         emit_save(MSCRATCH, 'h40C);
 
+        // Test 57: misaligned jump and branch targets. Each has its own handler, as in Test 47
+        emit(ADDI(29, 0, 1));
+        for (int i = 0; i < N_TARGETS; i++) begin
+            emit(CSR(CSRRWI, 0, MCAUSE, 31));
+            emit_la(11, 3);
+            emit(CSR(CSRRW, 0, MTVEC, 11));
+            target_inst[i] = n_inst;
+            emit(target_insn(i));
+            emit(ADDI(29, 29, 1));    // must do nothing
+            emit_save(MTVAL, 'h410 + 12 * i); // handler
+            emit_save(MCAUSE, 'h414 + 12 * i);
+            emit_save(MEPC, 'h418 + 12 * i);
+        end
+        emit(SW(29, 'h440, 0));
+
+        // Test 58: the same target in a branch that is not taken does nothing
+        emit(ADDI(29, 0, 1));
+        emit_la(11, 4);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        emit(BEQ(1, 2, 6));
+        emit(BNE(0, 0, 6));
+        emit(ADDI(29, 29, 1));        // x29 = 2
+        emit(SW(29, 'h444, 0));       // handler: whoever gets here too early has a smaller x29
+
+        // Test 59: misaligned targets on the wrong path of a branch and a jump do nothing
+        emit(ADDI(29, 0, 1));
+        emit_la(11, 10);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        emit(BEQ(0, 0, 16));
+        emit(JAL(29, 6));
+        emit(JALR(29, 11, 2));
+        emit(BEQ(0, 0, 6));
+        emit(ADDI(29, 29, 1));        // x29 = 2
+        emit(JAL(0, 12));
+        emit(JALR(29, 11, 2));
+        emit(JAL(29, 6));
+        emit(ADDI(29, 29, 1));        // x29 = 3
+        emit(SW(29, 'h448, 0));       // handler: whoever gets here too early has a smaller x29
+
         // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
         // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
         // zeros in the program, which do nothing if they are executed.
@@ -1415,6 +1479,18 @@ module tb_cpu;
         // Test 56
         check_mem(32'h408, 32'h5, "csrrw with rd = rs1, register");
         check_mem(32'h40C, 32'h7, "csrrw with rd = rs1, csr");
+        // Test 57
+        for (int i = 0; i < N_TARGETS; i++) begin
+            check_mem('h410 + 12 * i, target_inst[i] * 4 + 10, {"mtval: ", target_name(i)});
+            check_mem('h414 + 12 * i, 32'h0, {"mcause: ", target_name(i)});
+            check_mem('h418 + 12 * i, target_inst[i] * 4, {"mepc is its own address: ", target_name(i)});
+        end
+        check_mem(32'h440, 32'h1, "misaligned targets: no rd written, younger does nothing");
+        check(misaligned_fetches, 0, "misaligned targets are not fetched");
+        // Test 58
+        check_mem(32'h444, 32'h2, "misaligned target, branch not taken");
+        // Test 59
+        check_mem(32'h448, 32'h3, "misaligned targets on the wrong path");
         // Test 35
         check_mem(32'h16C, 32'h0, "branch target 2 KB away");
         check_mem(32'h170, 32'h0, "jal target 2 KB away");

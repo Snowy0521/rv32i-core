@@ -11,7 +11,7 @@
 //                                            the others are a random compare
 //           <3 instructions>                 each one a load, a store, a branch, JAL or JALR to target_2, a
 //                                            CSR instruction, ECALL, EBREAK, MRET, an illegal instruction or a
-//                                            misaligned load or store (not behind a CSR instruction, which may change
+//                                            misaligned load, store or jump target (not behind a CSR instruction, which may change
 //                                            mtvec or mepc), or a random ALU instruction, LUI or AUIPC
 //   target_1:
 //           <1-3 random instructions>
@@ -37,7 +37,7 @@ class wrong_path_stream extends branch_stream_base;
     int redirect = $urandom_range(0, 3);
     int k = $urandom_range(0, 2047) - 1024;
     riscv_reg_t base, t1, t2, h;
-    bit trap_ok = $urandom_range(0, 1);  // mtvec and mepc are set and no CSR instruction has come since
+    bit trap_ok = $urandom_range(0, 2) != 0;  // mtvec and mepc are set and no CSR instruction has come since
     int target_1_idx;
 
     instr_list.delete();
@@ -72,7 +72,7 @@ class wrong_path_stream extends branch_stream_base;
           add_rand_csr();
           trap_ok = 1'b0;
         end
-        7, 8: add_trap(base);
+        7, 8: add_trap(base, target_2);
       endcase
     end
 
