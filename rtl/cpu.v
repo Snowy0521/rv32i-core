@@ -15,6 +15,7 @@ module cpu #(
     parameter OPCODE_LUI    = 7'b0110111; // Less Immediate Upper Immediate
     parameter OPCODE_AUIPC  = 7'b0010111; // Add Upper Immediate to pc_jalr
     parameter OPCODE_R_TYPE = 7'b0110011; // R-type instructions
+    parameter OPCODE_SYSTEM = 7'b1110011; // CSR instructions
 
     // Signals used before the stage that drives them (declared first for strict SV tools)
     logic        stall; // Stall signal (hazard detection unit)
@@ -45,6 +46,7 @@ module cpu #(
     logic        id_ex_mem_write_enable;
     logic  [1:0] id_ex_alu_op;
     logic        id_ex_branch;
+    logic        id_ex_is_csr;
     logic  [2:0] id_ex_funct3;
     logic  [6:0] id_ex_funct7; // For distinguishing ADD/SUB
     logic  [6:0] id_ex_opcode;
@@ -63,6 +65,7 @@ module cpu #(
 
     logic        ex_mem_zero;
     logic        ex_mem_branch;
+    logic        ex_mem_is_csr;
     logic        ex_mem_mem_read_enable;
     logic        ex_mem_mem_write_enable;
     logic        ex_mem_mem_to_reg;
@@ -73,7 +76,7 @@ module cpu #(
 
     // MEM/WB Pipeline Register
     logic [31:0] mem_wb_alu_result;
-    logic [31:0] mem_wb_mem_rdata;
+    logic [31:0] mem_wb_mem_rdata; // load data, or the old value of a CSR
     logic [6:0]  mem_wb_opcode;
     logic        mem_wb_mem_to_reg;
     logic [4:0]  mem_wb_rd_addr;
@@ -201,6 +204,7 @@ module cpu #(
     logic        mem_read_enable; // Data memory read enable, control signal
     logic        mem_write_enable; // Data memory write enable, control signal
     logic        branch;  // Branch signal
+    logic        is_csr;  // CSRRW, CSRRS, CSRRC or an immediate form
     logic  [1:0] alu_op; // ALU operation type
 
     // Instruction decode
@@ -211,11 +215,13 @@ module cpu #(
     // are immediate. Forcing an unused address to x0 keeps it out of the load-use stall, forwarding
     // and the register read in one place (x0 never stalls, is never forwarded, and reads 0).
     assign uses_rs1 = (opcode == OPCODE_R_TYPE) || (opcode == OPCODE_ARITH) || (opcode == OPCODE_LOAD) ||
-                      (opcode == OPCODE_STORE)  || (opcode == OPCODE_BRANCH) || (opcode == OPCODE_JALR);
+                      (opcode == OPCODE_STORE)  || (opcode == OPCODE_BRANCH) || (opcode == OPCODE_JALR) ||
+                      (is_csr && !funct3[2]); // the immediate forms have a number there, not a register
     assign uses_rs2 = (opcode == OPCODE_R_TYPE) || (opcode == OPCODE_STORE) || (opcode == OPCODE_BRANCH);
     assign rs1_addr = uses_rs1 ? if_id_instruction[19:15] : 5'd0;
     assign rs2_addr = uses_rs2 ? if_id_instruction[24:20] : 5'd0;
     assign funct7 = if_id_instruction[31:25];
+    assign is_csr = (opcode == OPCODE_SYSTEM) && (funct3[1:0] != 2'b00);
 
     // Immediate generation (I-type, S-type, B-type, U-type, J-type)
     always_comb begin
@@ -230,6 +236,8 @@ module cpu #(
                 imm = {if_id_instruction[31:12], 12'b0};
             OPCODE_JAL: // J-type (JAL)
                 imm = {{12{if_id_instruction[31]}}, if_id_instruction[19:12], if_id_instruction[20], if_id_instruction[30:21], 1'b0};
+            OPCODE_SYSTEM: // CSR operand = rs1 + imm: rs1 + 0, or x0 + the 5-bit immediate
+                imm = funct3[2] ? {27'b0, if_id_instruction[19:15]} : 32'b0;
             default:
                 imm = 32'b0;
         endcase
@@ -291,6 +299,12 @@ module cpu #(
                     reg_write_enable = 1'b1; // Enable register write
                     alu_op = 2'b00; // ADD operation (to add immediate to PC)
                 end
+                OPCODE_SYSTEM: begin // CSR instructions: the ALU passes the operand, MEM reads the CSR
+                    alu_src = 1'b1; // Immediate
+                    mem_to_reg = is_csr; // The old value comes from MEM, like load data
+                    reg_write_enable = is_csr;
+                    alu_op = 2'b00; // ADD operation
+                end
                 default: begin
                 end
             endcase
@@ -333,6 +347,7 @@ module cpu #(
             id_ex_mem_write_enable <= 1'b0;
             id_ex_alu_op <= 2'b00;
             id_ex_branch <= 1'b0;
+            id_ex_is_csr <= 1'b0;
             id_ex_reg_write_enable <= 1'b0;
         end else if (stall || flush) begin
             id_ex_valid <= 1'b0;
@@ -342,6 +357,7 @@ module cpu #(
             id_ex_mem_write_enable <= 1'b0;
             id_ex_alu_op <= 2'b00;
             id_ex_branch <= 1'b0;
+            id_ex_is_csr <= 1'b0;
             id_ex_reg_write_enable <= 1'b0;
         end else begin
             id_ex_pc <= if_id_pc;
@@ -365,12 +381,14 @@ module cpu #(
             id_ex_mem_write_enable <= mem_write_enable;
             id_ex_alu_op <= alu_op;
             id_ex_branch <= branch;
+            id_ex_is_csr <= is_csr && if_id_valid;
             id_ex_reg_write_enable <= reg_write_enable;
         end
     end
 
     // -------------------------------- Hazard Detection Unit --------------------------------
-    assign stall = id_ex_valid && id_ex_mem_read_enable &&
+    // mem_to_reg: the result is only known in MEM (loads and CSR instructions)
+    assign stall = id_ex_valid && id_ex_mem_to_reg &&
                    ((id_ex_rd_addr == rs1_addr) || (id_ex_rd_addr == rs2_addr)) && (id_ex_rd_addr != 0);
 
     // ==================================== EX Stage ====================================
@@ -434,6 +452,7 @@ module cpu #(
 
             ex_mem_valid <= 1'b0;
             ex_mem_branch <= 1'b0;
+            ex_mem_is_csr <= 1'b0;
             ex_mem_mem_read_enable <= 1'b0;
             ex_mem_mem_write_enable <= 1'b0;
             ex_mem_mem_to_reg <= 1'b0;
@@ -443,6 +462,7 @@ module cpu #(
             // Taken branch in MEM: the instruction in EX is on the wrong path, insert a bubble
             ex_mem_valid <= 1'b0;
             ex_mem_branch <= 1'b0;
+            ex_mem_is_csr <= 1'b0;
             ex_mem_mem_read_enable <= 1'b0;
             ex_mem_mem_write_enable <= 1'b0;
             ex_mem_reg_write_enable <= 1'b0;
@@ -457,6 +477,7 @@ module cpu #(
 
             ex_mem_valid <= id_ex_valid;
             ex_mem_branch <= id_ex_branch;
+            ex_mem_is_csr <= id_ex_is_csr;
             ex_mem_mem_read_enable <= id_ex_mem_read_enable;
             ex_mem_mem_write_enable <= id_ex_mem_write_enable;
             ex_mem_mem_to_reg <= id_ex_mem_to_reg;
@@ -570,6 +591,38 @@ module cpu #(
         endcase
     end
 
+    // -------------------------------- CSRs --------------------------------
+    logic [31:0] csr_operand; // value of rs1, or the 5-bit immediate
+    logic [31:0] csr_rdata;   // old value, goes to rd
+    logic [31:0] csr_wdata;
+    logic        csr_we;
+    logic [4:0]  rs1_field;   // number of rs1, or the 5-bit immediate
+
+    assign csr_operand = ex_mem_alu_result;
+    assign rs1_field   = ex_mem_instruction[19:15];
+
+    always_comb begin
+        case (ex_mem_funct3[1:0])
+            2'b01:   csr_wdata = csr_operand;              // CSRRW: replace
+            2'b10:   csr_wdata = csr_rdata | csr_operand;  // CSRRS: set bits
+            2'b11:   csr_wdata = csr_rdata & ~csr_operand; // CSRRC: clear bits
+            default: csr_wdata = csr_rdata;                // not a CSR instruction
+        endcase
+    end
+
+    // CSRRS and CSRRC with x0 (or immediate 0) only read. The number counts, not the value: with another
+    // register that holds 0 they still write, which is illegal for a read-only CSR.
+    assign csr_we = ex_mem_valid && ex_mem_is_csr && (ex_mem_funct3[1:0] == 2'b01 || rs1_field != 5'd0);
+
+    csr_file csr_file_inst(
+        .clk(clk),
+        .reset(reset),
+        .addr(ex_mem_instruction[31:20]),
+        .we(csr_we),
+        .wdata(csr_wdata),
+        .rdata(csr_rdata)
+    );
+
     // MEM/WB Pipeline Register Update
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -586,7 +639,7 @@ module cpu #(
             mem_wb_valid <= 1'b0;
         end else begin
             mem_wb_alu_result <= ex_mem_alu_result;
-            mem_wb_mem_rdata <= load_data; // Already extended, so WB and MEM/WB forwarding see the final value
+            mem_wb_mem_rdata <= ex_mem_is_csr ? csr_rdata : load_data; // Already extended, so WB and MEM/WB forwarding see the final value
             mem_wb_opcode <= ex_mem_opcode;
             mem_wb_mem_to_reg <= ex_mem_mem_to_reg;
             mem_wb_rd_addr <= ex_mem_rd_addr;

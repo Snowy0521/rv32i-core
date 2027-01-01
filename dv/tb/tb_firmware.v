@@ -50,7 +50,7 @@ module tb_firmware #(
 
     // Is this an RV32I instruction the core supports? Written from the encoding tables in the ISA
     // manual, not from the decoder in cpu.v: a check that reuses the decoder repeats its mistakes.
-    // Not supported, so rejected: ECALL, EBREAK and CSR instructions (opcode 1110011), and every
+    // Not supported, so rejected: ECALL, EBREAK, MRET, CSRs that do not exist, writes to mhartid, and every other
     // extension. 16-bit instructions have insn[1:0] != 11, so they match no opcode here.
     function automatic logic is_supported(input logic [31:0] insn);
         logic [2:0] funct3;
@@ -73,6 +73,13 @@ module tb_firmware #(
             7'b0110011: is_supported = (funct7 == 7'b0000000)                       // R-type; 0000001 is MUL/DIV
                 || (funct7 == 7'b0100000 && (funct3 == 3'b000 || funct3 == 3'b101)); // SUB, SRA
             7'b0001111: is_supported = (funct3 == 3'b000);                          // FENCE; 001 is FENCE.I
+            7'b1110011: case (insn[31:20])                                          // CSR instructions
+                12'h300, 12'h305, 12'h340, 12'h341, 12'h342, 12'h343:               // mstatus mtvec mscratch mepc mcause mtval
+                    is_supported = (funct3[1:0] != 2'b00);
+                12'hF14:                                                            // mhartid: only CSRRS / CSRRC with x0 or 0
+                    is_supported = (funct3[1] && insn[19:15] == 5'd0);
+                default: is_supported = 1'b0;
+            endcase
             default:    is_supported = 1'b0;
         endcase
     endfunction

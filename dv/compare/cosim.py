@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-RTL = ("cpu.v", "alu.v", "register_file.v", "memory.v")
+RTL = ("cpu.v", "alu.v", "register_file.v", "memory.v", "csr_file.v")
 TB = ROOT / "dv" / "tb" / "tb_firmware.v"
 SVA = ROOT / "dv" / "sva" / "cpu_sva.sv"
 COV = ROOT / "dv" / "cov" / "cpu_cov.sv"

@@ -88,27 +88,27 @@ A core that is too slow gives the right results, so Spike cannot see it.
 | REG-1 | All 32 registers can be written and read, x0 cannot be written | `tb_register_file`; Test 34; Spike | none | m73 | No bin |
 | SYS-1 | FENCE does nothing and does not write rd | Test 28; Spike (arch-test) | `cg_instruction`: `FENCE` | m54 | Closed |
 
-## CSRs and exceptions (planned)
+## CSRs and exceptions
 
 Machine mode only, no interrupts. Two design decisions are behind these rows:
 
 - **An exception takes effect in MEM.** Earlier, a branch in front of it may not be decided yet. Later, a store behind it has already written memory. The stage that finds the problem only marks the instruction; the mark is dropped if the instruction is flushed.
 - **CSRs are read and written in MEM**, one instruction at a time, so CSR instructions need no forwarding between them.
 
-The columns say how each row will be checked, which situations the coverage has to show, and which mistakes to inject.
+The CSR instructions are in the core, the exceptions are not. In a planned row the columns say how it will be checked, which situations the coverage has to show, and which mistakes to inject. The random programs contain no CSR instructions yet, so the CSR rows rest on the directed tests, and the assertions see no CSR instruction in `make sva`.
 
 | ID | Feature | Checked by | Coverage | Mutants | Status |
 |---|---|---|---|---|---|
-| CSR-1 | CSRRW, CSRRS, CSRRC and the immediate forms write the old value to rd and the new one to the CSR: replace, set bits, clear bits | directed; Spike | instruction x CSR | set and clear swapped; rd gets the new value | Planned |
-| CSR-2 | CSRRS and CSRRC with rs1 = x0 (or immediate 0) only read | directed; Spike | each form with x0 and with another register | `mhartid` read with x0 reported as a write | Planned |
-| CSR-3 | `mstatus` (MIE, MPIE; MPP is always 3), `mtvec` (direct mode only), `mepc` (bits 1:0 are 0), `mcause`, `mtval`, `mscratch`, `mhartid` (0) | directed: write all ones, read back; Spike except for vectored `mtvec` | each CSR written and read | bits 1:0 of `mepc` can be written | Planned |
+| CSR-1 | CSRRW, CSRRS, CSRRC and the immediate forms write the old value to rd and the new one to the CSR: replace, set bits, clear bits | Test 36 | none yet: instruction x CSR | m74, m75, m76, m78 | No bin |
+| CSR-2 | CSRRS and CSRRC with rs1 = x0 (or immediate 0) only read | directed; Spike | each form with x0 and with another register | `mhartid` read with x0 reported as a write | Planned. Writing the old value back looks the same, so it can only be seen on `mhartid`, with CSR-4 |
+| CSR-3 | `mstatus` (MIE, MPIE; MPP is always 3), `mtvec` (direct mode only), `mepc` (bits 1:0 are 0), `mcause`, `mtval`, `mscratch`, `mhartid` (0) | Test 38: after reset, write all ones, then a different value in each | none yet: each CSR written and read | m77, m82, m83, m84 | No bin |
 | CSR-4 | A CSR that does not exist, or a write to the read-only `mhartid`, is an illegal instruction | directed; Spike | both cases | either one is ignored | Planned |
-| CSR-5 | A CSR instruction or MRET directly behind a write to the same CSR gets the new value, without a stall | directed, counting cycles; Spike | CSR instruction or MRET x distance 1, 2 | CSR written one stage later | Planned |
-| CSR-6 | rd of a CSR instruction used by the next instruction: one stall, as behind a load | directed; assertion; Spike | reader x distance, as in `cg_depend` | no stall for CSR instructions | Planned |
+| CSR-5 | A CSR instruction or MRET directly behind a write to the same CSR gets the new value, without a stall | Test 39, counting cycles | none yet: CSR instruction or MRET x distance 1, 2 | m81 | No bin. MRET: planned |
+| CSR-6 | rd of a CSR instruction used by the next instruction: one stall, as behind a load | Test 39, counting cycles; also rs1 of a CSR instruction behind a load. `a_load_use`, `a_stall_needed` | none yet: reader x distance, as in `cg_depend` | m79, m85 | No bin |
 | TRAP-1 | An exception goes to `mtvec` and sets `mepc` (address of the instruction itself), `mcause` and `mtval`, see the table below | directed; Spike | each of the six causes | `mepc` is PC + 4; causes 4 and 6 swapped; `mtval` not written | Planned |
 | TRAP-2 | An exception moves MIE to MPIE and clears MIE. MRET moves it back and goes to `mepc` | directed with MIE 0 and 1; Spike | MIE 0 and 1 at entry | MRET leaves MIE at 0 | Planned |
 | TRAP-3 | Precise: everything older completes. The instruction itself and everything younger changes no register, memory or CSR | directed; assertion; Spike and final memory | cause x what is in EX, ID, IF, as in `cg_flush` | a misaligned load writes rd; a misaligned store or a store behind the exception writes memory | Planned |
-| TRAP-4 | On the wrong path of a branch or jump, an illegal instruction, ECALL, MRET or CSR write has no effect | directed; assertion; Spike | position x kind, as in `cg_flush` | an illegal instruction traps in ID | Planned |
+| TRAP-4 | On the wrong path of a branch or jump, an illegal instruction, ECALL, MRET or CSR write has no effect | CSR write: Test 40. The rest: directed; assertion; Spike | position x kind, as in `cg_flush` | m80 (CSR write); an illegal instruction traps in ID | Planned. CSR write: No bin |
 | TRAP-5 | Two instructions with an exception: the older one is reported, even if the younger one is found first (misaligned LW, then an illegal instruction) | directed; Spike | younger one in EX, ID | the exception found first wins | Planned |
 | TRAP-6 | Exception or MRET in MEM together with a jump in EX, or with a stall: MEM wins | directed; Spike | exception, MRET x jump, stall | the jump wins; the stall wins | Planned |
 | TRAP-7 | A branch to a misaligned target traps only if it is taken. A jump that traps does not write rd | directed; Spike | taken and not taken | traps although not taken | Planned |
@@ -125,7 +125,7 @@ The columns say how each row will be checked, which situations the coverage has 
 
 The ISA leaves some of this open, for example `mtval` may be 0. These are the values that Spike writes, checked with a small program (`--isa=rv32i_zicsr --priv=m`), so that every retired instruction can still be compared.
 
-Existing checks that have to change with the RTL, because they only know loads and flushes: `a_bubble_reason`, `a_stall_needed`, `a_load_use`, `cg_depend`, and the testbench check in LIM-1, which now rejects what will be an exception.
+Existing checks that have to change with the exceptions: `a_bubble_reason`, and the testbench check in LIM-1, which now rejects what will be an exception. `cg_depend` has no bins for CSR instructions yet.
 
 ## Reset and limits
 
@@ -134,7 +134,7 @@ Existing checks that have to change with the RTL, because they only know loads a
 | RST-1 | After reset the core starts at `RESET_PC` with an empty pipeline | All tests; Spike: the first PC is compared. `tb_cpu` leaves `RESET_PC` at its default 0, so only the Spike runs (0x80000000) show that the parameter is used | every run starts with a reset | m66, m67 | Closed |
 | RST-2 | Reset while a program runs | nothing | none | none | Open: no test |
 | RST-3 | Reset does not clear the registers. The ISA leaves their value open, a program has to write them first | nothing | none | none | Not supported |
-| LIM-1 | An encoding outside RV32I is never executed silently. The core does not detect it, the testbench does | `is_supported` in [`tb_firmware.v`](../dv/tb/tb_firmware.v), at retirement | none | none | Open: no automatic test that the check fires |
+| LIM-1 | An encoding outside RV32I and the CSR instructions above is never executed silently. The core does not detect it, the testbench does | `is_supported` in [`tb_firmware.v`](../dv/tb/tb_firmware.v), at retirement | none | none | Open: no automatic test that the check fires |
 | LIM-2 | Misaligned loads, stores and jump targets | nothing | none | none | Not supported, will be TRAP-1 |
 | LIM-3 | Interrupts, WFI, counters, vectored `mtvec`, S and U mode | nothing (LIM-1 rejects the encodings) | none | none | Not supported |
 | LIM-4 | A program must not run or access data outside the memory, where addresses would wrap around | `in_mem` in [`tb_firmware.v`](../dv/tb/tb_firmware.v) | none | none | Open: no automatic test that the check fires |
@@ -144,4 +144,4 @@ Existing checks that have to change with the RTL, because they only know loads a
 
 1. Bins for LS-1 and LS-2 (instruction, byte position, sign), LS-3 (sign of the offset), ALU-1 and ALU-2 (operand values), JMP-1 (direction, distance), JMP-3 (rd = rs1), and REG-1.
 2. RST-2, LIM-1 and LIM-4.
-3. CSRs and exceptions: the planned rows above. First CSR-1 to CSR-6, then the exceptions.
+3. CSR instructions in the random programs, with bins. Then the exceptions, with CSR-2 and CSR-4.

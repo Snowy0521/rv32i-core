@@ -191,6 +191,82 @@ def memory():
     s.save("memory")
 
 
+# ------------------------------------------------------------- csr_file.v
+def csr_file():
+    s = Svg(1240, 640, "csr_file (rtl/csr_file.v), with the CSR logic of the MEM stage (rtl/cpu.v)",
+            "Read and write in the same cycle: rdata is the old value, the new one is stored at the end of the cycle")
+    for x, w, label in ((130, 365, "MEM stage in cpu.v"), (515, 505, "csr_file")):
+        s.items.append(f'<rect x="{x}" y="66" width="{w}" height="414" rx="6" fill="none" stroke="#999" '
+                       f'stroke-dasharray="2,4"/>')
+        s.text(x + 8, 82, label, size=11, weight="bold", color="#555", anchor="start")
+
+    # New value
+    s.wire([(20, 120), (150, 120), (150, 250), (200, 250)], "csr_operand")
+    s.text(24, 133, "(rs1 or uimm,", size=9, anchor="start", color="#555")
+    s.text(24, 145, "ALU result)", size=9, anchor="start", color="#555")
+    for cy, line, old in ((150, "CSRRW:  operand", False), (200, "CSRRS:  old | operand", True),
+                          (250, "CSRRC:  old & ~operand", True)):
+        if cy != 250:
+            s.dot(150, cy - 6 if old else cy)
+            s.wire([(150, cy - 6 if old else cy), (200, cy - 6 if old else cy)])
+        if old:
+            s.wire([(170, cy + 8), (200, cy + 8)])
+        s.box(200, cy - 17, 160, 34, [line])
+        s.wire([(360, cy), (400, cy)])
+    s.dot(170, 258)
+    wx, wy = s.mux(400, 130, 32, 140, [(150, "01"), (200, "10"), (250, "11")], sel="funct3[1:0]")
+    s.wire([(wx, wy), (650, wy)], "csr_wdata", at=(440, wy - 5), arrow=False)
+
+    # Write enable
+    for y, label in ((308, "valid, is_csr"), (328, "funct3[1:0]"), (348, "rs1_field")):
+        s.wire([(20, y), (200, y)], label, kind="ctrl")
+    s.box(200, 298, 180, 60, ["csr_we", "valid && is_csr &&", "(CSRRW || rs1_field != 0)"], kind="ctrl", size=10)
+    s.wire([(380, 328), (545, 328)], "csr_we", at=(440, 323), kind="ctrl")
+    s.wire([(20, 455), (975, 455), (975, 400)], "instruction[31:20]")
+    s.text(440, 450, "addr", size=10, anchor="start")
+    s.dot(530, 455)
+    s.wire([(530, 455), (530, 355), (545, 355)])
+    s.box(545, 312, 90, 58, ["write", "decode"], kind="ctrl")
+
+    # Registers: data on the bus at x = 650, one enable each from x = 665
+    regs = [("mstatus", "300", "MPIE, MIE; MPP = 3"), ("mtvec", "305", "[31:2], low bits 0"),
+            ("mscratch", "340", "[31:0]"), ("mepc", "341", "[31:2], low bits 0"),
+            ("mcause", "342", "[31:0]"), ("mtval", "343", "[31:0]"), ("mhartid", "F14", "constant 0")]
+    ys = [120 + 46 * i for i in range(len(regs))]
+    s.wire([(650, ys[0] - 7), (650, ys[5] - 7)], arrow=False)
+    s.wire([(635, 341), (665, 341)], kind="ctrl", arrow=False)
+    s.wire([(665, ys[0] + 7), (665, ys[5] + 7)], kind="ctrl", arrow=False)
+    s.dot(650, wy)
+    for i, ((name, addr, bits), cy) in enumerate(zip(regs, ys)):
+        written = name != "mhartid"
+        if written:
+            s.wire([(650, cy - 7), (690, cy - 7)])
+            s.wire([(665, cy + 7), (690, cy + 7)], kind="ctrl")
+        s.box(690, cy - 18, 180, 36, [name, bits], kind="seq" if written else "comb", size=10)
+        if written:
+            s.clock(708, cy + 18)
+        s.wire([(870, cy), (955, cy)])
+        s.text(876, cy - 4, f"0x{addr}", size=10, anchor="start", color="#3b6ea8")
+    rx, ry = s.mux(955, 95, 40, 330, [])
+    s.text(975, ry, "read", size=10)
+    s.text(975, ry + 13, "mux", size=10)
+    s.text(985, 472, "other addr: 0", size=9, anchor="end", color="#555", italic=True)
+    s.wire([(rx, ry), (1220, ry)], "csr_rdata (old value)", at=(1072, ry - 5))
+    s.text(1072, ry + 15, "-> MEM/WB -> rd,", size=10, anchor="start", color="#555")
+    s.text(1072, ry + 28, "like load data", size=10, anchor="start", color="#555")
+    s.dot(1055, ry)
+    s.wire([(1055, ry), (1055, 510), (170, 510), (170, 208)], "old value back to CSRRS / CSRRC", at=(440, 505),
+           arrow=False)
+
+    s.text(20, 545, "All registers are written on posedge clk and cleared by reset. The next CSR instruction is in MEM one "
+           "cycle later and reads the new value, so CSRs need no forwarding.",
+           size=10, anchor="start", color="#555", italic=True)
+    s.text(20, 560, "csr_we looks at the register number: CSRRS and CSRRC with x0 (or immediate 0) only read.",
+           size=10, anchor="start", color="#555", italic=True)
+    s.legend(20, 600)
+    s.save("csr_file")
+
+
 # ----------------------------------------------------------------- cpu.v
 def cpu():
     s = Svg(1500, 780, "cpu (rtl/cpu.v)",
@@ -241,10 +317,10 @@ def cpu():
     s.wire([(550, 250), (650, 250)], "rs1_data", at=(560, 245))
     s.wire([(550, 350), (650, 350)], "rs2_data", at=(560, 345))
     s.wire([(365, 422), (420, 422)])
-    s.box(420, 400, 130, 44, ["Imm gen", "(I/S/B/U/J by opcode)"], size=10)
+    s.box(420, 400, 130, 44, ["Imm gen", "(I/S/B/U/J, CSR uimm)"], size=10)
     s.wire([(550, 422), (650, 422)], "imm", at=(560, 417))
     s.wire([(365, 480), (650, 480)], "rs1/rs2/rd addr, funct3, funct7, opcode", at=(370, 475))
-    s.box(400, 610, 200, 50, ["Hazard detection (load-use)", "id_ex_mem_read && id_ex_rd in {rs1, rs2}"],
+    s.box(400, 610, 200, 50, ["Hazard detection (load or CSR)", "id_ex_mem_to_reg && id_ex_rd in {rs1, rs2}"],
           kind="hazard", size=10)
     s.wire([(400, 635), (352, 635), (352, 562)], kind="ctrl")
     s.dot(352, 635)
@@ -289,7 +365,13 @@ def cpu():
     s.wire([(1055, 300), (1055, 245), (1220, 245)], "alu_result", at=(1110, 240))
     s.wire([(1015, 500), (1045, 500), (1045, 350), (1070, 350)])
     s.box(1070, 270, 110, 100, ["Data", "memory"], kind="seq")
-    s.wire([(1180, 290), (1220, 290)], "rdata", at=(1184, 285))
+    s.wire([(1180, 290), (1194, 290)])
+    s.dot(1055, 300)
+    s.wire([(1055, 300), (1055, 420), (1070, 420)])
+    s.box(1070, 390, 110, 70, ["CSRs", "read and write,", "see csr_file"], kind="seq", size=10)
+    s.wire([(1180, 425), (1187, 425), (1187, 320), (1194, 320)])
+    mx, my = s.mux(1194, 275, 16, 60, [(290, "0"), (320, "1")], sel="is_csr")
+    s.wire([(mx, my), (1220, my)])
 
     # WB
     wx, wy = s.mux(1320, 230, 28, 120, [(245, "0"), (290, "1"), (330, "J")], sel="mem_to_reg / JAL(R)")
@@ -318,4 +400,5 @@ if __name__ == "__main__":
     alu()
     register_file()
     memory()
+    csr_file()
     cpu()

@@ -7,7 +7,7 @@
 BUILD_DIR = build
 
 # Sources
-RTL = rtl/cpu.v rtl/alu.v rtl/register_file.v rtl/memory.v
+RTL = rtl/cpu.v rtl/alu.v rtl/register_file.v rtl/memory.v rtl/csr_file.v
 TB_DIR = dv/tb
 VERILATOR_TOP = dv/verilator/top.cpp
 FIRMWARE_SRC = sw/start.s sw/main.c

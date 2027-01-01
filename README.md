@@ -8,25 +8,26 @@ A 5-stage pipelined RV32I core in Verilog, written from scratch, and its verific
 
 - Forwarding from EX/MEM and MEM/WB, including store data; one-cycle stall on load-use
 - Jumps resolved in EX, branches in MEM; wrong-path instructions flushed
+- CSR instructions (Zicsr) for the machine-mode CSRs that exceptions need; the exceptions themselves are next
 - Runs C and assembly programs compiled with the RISC-V GNU toolchain
 
 ## Results
 
 | Check | Result |
 |---|---|
-| Directed tests, full core | 120 of 120 checks pass |
+| Directed tests, full core | 155 of 155 checks pass |
 | [riscv-arch-test](https://github.com/riscv-non-isa/riscv-arch-test), RV32I | 61 of 61 tests match Spike |
-| Random programs ([riscv-dv](https://github.com/chipsalliance/riscv-dv), UVM) | 64 of 64 programs match Spike (trace and final memory), about 196,000 instructions |
+| Random programs ([riscv-dv](https://github.com/chipsalliance/riscv-dv), UVM) | 64 of 64 programs match Spike (trace and final memory), about 200,000 instructions |
 
-**Mutation testing** measures how good the tests are: 73 bugs are injected into the RTL, one at a time.
+**Mutation testing** measures how good the tests are: 85 bugs are injected into the RTL, one at a time.
 
 | Tests | Injected bugs caught |
 |---|---|
-| Directed (`make mutate`) | 72 of 73 |
-| riscv-arch-test (`make arch-mutants`) | 48 of 73 |
-| Random programs (`make random-mutants`) | 64 of 73 |
+| Directed (`make mutate`) | 84 of 85 |
+| riscv-arch-test (`make arch-mutants`) | 48 of 85 |
+| Random programs (`make random-mutants`) | 64 of 85 |
 
-The one bug that no test catches does not change the behavior of the core (equivalent mutant). riscv-arch-test misses pipeline hazards such as a missing load-use stall. The directed and random tests catch all of these.
+The one bug that no test catches does not change the behavior of the core (equivalent mutant). riscv-arch-test misses pipeline hazards such as a missing load-use stall. The directed and random tests catch these. 12 of the bugs are in the CSR instructions, which so far only the directed tests contain.
 
 riscv-dv never placed a jump, a store or a load-use pair directly behind a taken branch, and never used a loaded value as an address or jump target. I added four instruction streams: a [jump behind a branch](dv/random/user_extension/branch_then_jump_stream.sv), where both compete for the PC; a [memory access behind a branch or jump](dv/random/user_extension/redirect_then_mem_stream.sv), where a store must be flushed before it writes memory and a flush must win over a load-use stall; a [loaded pointer, jump target or branch operand](dv/random/user_extension/loaded_value_stream.sv) used 0 to 2 instructions after the load; and [any instruction in each of the three places behind a branch or jump](dv/random/user_extension/wrong_path_stream.sv), after a review found that a `ret` in the second place was never tested.
 
@@ -58,8 +59,8 @@ make check         # everything, before a commit
 
 ## Limitations
 
-- No traps, CSRs, interrupts, `ECALL`/`EBREAK` or misaligned loads and stores
-- Illegal instructions are not detected by the core; the testbench rejects them
+- No exceptions or interrupts, `ECALL`/`EBREAK` or misaligned loads and stores
+- Illegal instructions, including accesses to CSRs that do not exist, are not detected by the core; the testbench rejects them
 
 ## Next
 

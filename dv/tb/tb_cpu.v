@@ -87,6 +87,27 @@ module tb_cpu;
         return {i[11:0], rs1, 3'b000, rd, 7'b1100111};
     endfunction
 
+    // csrrw rd, csr, rs1 and so on. src: number of rs1, or the value of the 5-bit immediate
+    localparam logic [2:0] CSRRW = 3'b001, CSRRS = 3'b010, CSRRC = 3'b011, CSRRWI = 3'b101, CSRRSI = 3'b110, CSRRCI = 3'b111;
+    localparam logic [11:0] MSTATUS = 12'h300, MTVEC = 12'h305, MSCRATCH = 12'h340, MEPC = 12'h341, MCAUSE = 12'h342,
+                            MTVAL = 12'h343, MHARTID = 12'hF14;
+    function automatic logic [31:0] CSR(input logic [2:0] form, input logic [4:0] rd, input logic [11:0] csr,
+                                        input logic [4:0] src);
+        return {csr, src, form, rd, 7'b1110011};
+    endfunction
+
+    // The CSRs that can be written, numbered for the loops in Test 38
+    function automatic logic [11:0] writable_csr(input int i);
+        case (i)
+            0:       return MSTATUS;
+            1:       return MTVEC;
+            2:       return MSCRATCH;
+            3:       return MEPC;
+            4:       return MCAUSE;
+            default: return MTVAL;
+        endcase
+    endfunction
+
     // lui rd, imm
     function automatic logic [31:0] LUI(input logic [4:0] rd, input int imm);
         logic [31:0] i;
@@ -189,13 +210,13 @@ module tb_cpu;
         end
     endtask
 
-    // Test 32: the cycle in which each instruction retired, by its number in the program
+    // Tests 32 and 39: the cycle in which each instruction retired, by its number in the program
     int          retire_cycle [0:2047];
-    int          cost_test;       // number of the first instruction of Test 32
+    int          cost_test, csr_cost_test; // number of the first instruction of Tests 32 and 39
 
-    // Cycles from the retirement of instruction `from` to that of `to`, counted from the start of Test 32
-    task automatic check_cycles(input int from, to, expected, input string name);
-        check(retire_cycle[cost_test + to] - retire_cycle[cost_test + from], expected, name);
+    // Cycles from the retirement of instruction `from` to that of `to`, counted from instruction `first`
+    task automatic check_cycles(input int first, from, to, expected, input string name);
+        check(retire_cycle[first + to] - retire_cycle[first + from], expected, name);
     endtask
 
     task automatic check_reg(input logic [4:0] r, input logic [31:0] expected, input string name);
@@ -709,6 +730,72 @@ module tb_cpu;
         emit(SW(29, 'h164, 0));       // jump target: mem[0x164] = return address
         emit(SW(31, 'h168, 0));       // mem[0x168] = x31 = 13; without the top bit of rs2 it would be x15 = 6
 
+        // Test 36: CSRRW, CSRRS, CSRRC and their immediate forms. mscratch = 0xC, operand 0xA: replace, set bits and
+        // clear bits give 0xA, 0xE and 0x4. For the immediate forms x10 = 4, so a register read by mistake shows.
+        emit(ADDI(11, 0, 'hA));
+        for (int i = 0; i < 6; i++) begin
+            emit(CSR(CSRRWI, 0, MSCRATCH, 'hC));
+            emit(CSR(i < 3 ? 3'(i + 1) : 3'(i + 2), 29, MSCRATCH, i < 3 ? 11 : 'hA)); // CSRRW ... CSRRCI
+            emit(SW(29, 'h180 + 8 * i, 0));  // old value = 0xC
+            emit(CSR(CSRRS, 29, MSCRATCH, 0));
+            emit(SW(29, 'h184 + 8 * i, 0));  // new value
+        end
+
+        // Test 37: CSRRW writes even if rs1 is x0
+        emit(CSR(CSRRWI, 0, MSCRATCH, 'hC));
+        emit(CSR(CSRRW, 0, MSCRATCH, 0));
+        emit(CSR(CSRRS, 29, MSCRATCH, 0));
+        emit(SW(29, 'h1B0, 0));       // mem[0x1B0] = 0
+
+        // Test 38: every CSR. All ones shows which bits can be written, different values show that none is another one.
+        emit(CSR(CSRRS, 29, MSTATUS, 0));
+        emit(SW(29, 'h1F8, 0));       // mem[0x1F8] = 0x1800, interrupts are off after reset
+        emit(ADDI(11, 0, -1));
+        for (int i = 0; i < 6; i++) begin
+            emit(CSR(CSRRW, 0, writable_csr(i), 11));
+            emit(CSR(CSRRS, 29, writable_csr(i), 0));
+            emit(SW(29, 'h1B4 + 4 * i, 0));
+        end
+        emit(CSR(CSRRS, 29, MHARTID, 0));
+        emit(SW(29, 'h1CC, 0));       // mem[0x1CC] = 0
+        for (int i = 0; i < 6; i++) begin
+            emit(ADDI(11, 0, 'h80 + 'h110 * i));
+            emit(CSR(CSRRW, 0, writable_csr(i), 11));
+        end
+        for (int i = 0; i < 6; i++) begin
+            emit(CSR(CSRRS, 29, writable_csr(i), 0));
+            emit(SW(29, 'h1D0 + 4 * i, 0));
+        end
+
+        // Test 39: cycles. CSRs are read and written in MEM: nothing to wait for between two CSR instructions, but rd
+        // comes as late as load data.
+        csr_cost_test = n_inst;
+        emit(CSR(CSRRWI, 0, MSCRATCH, 3)); // 0
+        emit(CSR(CSRRS, 29, MSCRATCH, 0)); // 1: must get 3 without a stall
+        emit(ADD(11, 29, 0));         // 2: one stall
+        emit(SW(11, 'h1E8, 0));       // 3: mem[0x1E8] = 3
+        emit(CSR(CSRRS, 29, MSCRATCH, 0)); // 4
+        emit(NOP());                  // 5
+        emit(ADD(11, 29, 0));         // 6: no stall, one instruction in between
+        emit(LW(11, 'h15C, 0));       // 7: x11 = 0x33
+        emit(CSR(CSRRW, 0, MSCRATCH, 11)); // 8: one stall, reads x11
+        emit(CSR(CSRRS, 29, MSCRATCH, 0)); // 9
+        emit(SW(29, 'h1EC, 0));       // 10: mem[0x1EC] = 0x33
+
+        // Test 40: CSR instructions on the wrong path of a branch and a jump, in every position, write nothing
+        emit(CSR(CSRRWI, 0, MSCRATCH, 5));
+        emit(BEQ(0, 0, 16));
+        emit(CSR(CSRRWI, 0, MSCRATCH, 1));
+        emit(CSR(CSRRWI, 0, MSCRATCH, 2));
+        emit(CSR(CSRRWI, 0, MSCRATCH, 3));
+        emit(CSR(CSRRS, 29, MSCRATCH, 0));
+        emit(SW(29, 'h1F0, 0));       // mem[0x1F0] = 5
+        emit(JAL(0, 12));
+        emit(CSR(CSRRWI, 0, MSCRATCH, 6));
+        emit(CSR(CSRRWI, 0, MSCRATCH, 7));
+        emit(CSR(CSRRS, 29, MSCRATCH, 0));
+        emit(SW(29, 'h1F4, 0));       // mem[0x1F4] = 5
+
         // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
         // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
         // zeros in the program, which do nothing if they are executed.
@@ -887,17 +974,57 @@ module tb_cpu;
         check_mem(32'h14C, 32'h2, "branch target over a jalr in ID");
         check_mem(32'h150, 32'h2, "jump target over a jalr in ID");
         // Test 32
-        check_cycles(0, 2,  2, "cycles: two forwarded operands");
-        check_cycles(3, 4,  1, "cycles: branch not taken");
-        check_cycles(4, 6,  4, "cycles: branch taken");
-        check_cycles(6, 8,  3, "cycles: jal");
-        check_cycles(9, 11, 3, "cycles: jalr");
+        check_cycles(cost_test, 0, 2, 2, "cycles: two forwarded operands");
+        check_cycles(cost_test, 3, 4, 1, "cycles: branch not taken");
+        check_cycles(cost_test, 4, 6, 4, "cycles: branch taken");
+        check_cycles(cost_test, 6, 8, 3, "cycles: jal");
+        check_cycles(cost_test, 9, 11, 3, "cycles: jalr");
         // Test 33
         check_mem(32'h154, 32'h2, "store with a negative offset");
         check_mem(32'h158, 32'h33, "load with a negative offset");
         // Test 34
         check_mem(32'h164, same_reg_link, "jalr with rd = rs1");
         check_mem(32'h168, 32'd13, "rs2 = x31");
+        // Test 36
+        check_mem(32'h180, 32'hC, "csrrw, old value to rd");
+        check_mem(32'h184, 32'hA, "csrrw, new value");
+        check_mem(32'h188, 32'hC, "csrrs, old value to rd");
+        check_mem(32'h18C, 32'hE, "csrrs, new value");
+        check_mem(32'h190, 32'hC, "csrrc, old value to rd");
+        check_mem(32'h194, 32'h4, "csrrc, new value");
+        check_mem(32'h198, 32'hC, "csrrwi, old value to rd");
+        check_mem(32'h19C, 32'hA, "csrrwi, new value");
+        check_mem(32'h1A0, 32'hC, "csrrsi, old value to rd");
+        check_mem(32'h1A4, 32'hE, "csrrsi, new value");
+        check_mem(32'h1A8, 32'hC, "csrrci, old value to rd");
+        check_mem(32'h1AC, 32'h4, "csrrci, new value");
+        // Test 37
+        check_mem(32'h1B0, 32'h0, "csrrw with x0 writes");
+        // Test 38
+        check_mem(32'h1F8, 32'h1800, "mstatus after reset");
+        check_mem(32'h1B4, 32'h0000_1888, "mstatus, all ones");  // mpp = 3, mpie, mie
+        check_mem(32'h1B8, 32'hFFFF_FFFC, "mtvec, all ones");
+        check_mem(32'h1BC, 32'hFFFF_FFFF, "mscratch, all ones");
+        check_mem(32'h1C0, 32'hFFFF_FFFC, "mepc, all ones");
+        check_mem(32'h1C4, 32'hFFFF_FFFF, "mcause, all ones");
+        check_mem(32'h1C8, 32'hFFFF_FFFF, "mtval, all ones");
+        check_mem(32'h1CC, 32'h0, "mhartid");
+        check_mem(32'h1D0, 32'h1880, "mstatus");
+        check_mem(32'h1D4, 32'h190, "mtvec");
+        check_mem(32'h1D8, 32'h2A0, "mscratch");
+        check_mem(32'h1DC, 32'h3B0, "mepc");
+        check_mem(32'h1E0, 32'h4C0, "mcause");
+        check_mem(32'h1E4, 32'h5D0, "mtval");
+        // Test 39
+        check_mem(32'h1E8, 32'h3, "csr read behind csr write");
+        check_mem(32'h1EC, 32'h33, "csr write of a loaded value");
+        check_cycles(csr_cost_test, 0, 1, 1, "cycles: csr read behind csr write");
+        check_cycles(csr_cost_test, 1, 2, 2, "cycles: rd of a csr instruction, used at once");
+        check_cycles(csr_cost_test, 4, 6, 2, "cycles: rd of a csr instruction, one in between");
+        check_cycles(csr_cost_test, 7, 8, 2, "cycles: csr instruction behind a load");
+        // Test 40
+        check_mem(32'h1F0, 32'h5, "csr write behind taken branch");
+        check_mem(32'h1F4, 32'h5, "csr write behind jump");
         // Test 35
         check_mem(32'h16C, 32'h0, "branch target 2 KB away");
         check_mem(32'h170, 32'h0, "jal target 2 KB away");

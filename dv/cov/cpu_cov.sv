@@ -26,7 +26,7 @@ module cpu_cov (
     input logic [31:0] rd_data_wb     // the value it writes to rd
 );
     localparam logic [6:0] OP = 7'h33, OP_IMM = 7'h13, LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
-                           JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F;
+                           JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F, SYSTEM = 7'h73;
 
     // What wants to change the normal flow in this cycle. When two do, one must win.
     covergroup cg_control;
@@ -37,7 +37,7 @@ module cpu_cov (
             bins branch_jump  = {3'b011}; // the jump is on the wrong path
             bins stall        = {3'b100};
             bins stall_branch = {3'b110}; // the load-use pair is on the wrong path
-            // Impossible: a stall needs a load in EX, a jump needs JAL or JALR there. Stops the simulation.
+            // Impossible: a stall needs a load or CSR instruction in EX, a jump needs JAL or JALR there. Stops the simulation.
             illegal_bins stall_jump = {3'b101, 3'b111};
         }
     endgroup
@@ -105,7 +105,8 @@ module cpu_cov (
         }
     endgroup
 
-    // Every instruction of RV32I that the core supports (all but ECALL and EBREAK). Sampled in WB, because an
+    // Every instruction of RV32I that the core supports (all but ECALL and EBREAK). CSR instructions have no bins
+    // yet: the random programs do not contain them. Sampled in WB, because an
     // instruction that gets there retires; in an earlier stage it may still be flushed.
     // {instruction[30], funct3, opcode}. Bit 30 separates ADD/SUB and SRL/SRA; elsewhere it can be immediate.
     // Bin names are in capitals because `and`, `or` and `xor` are keywords.
@@ -219,6 +220,7 @@ module cpu_cov (
                     if (d == 2) return past_valid[1] ? LOAD_2 : LOAD_STALL;
                     return d == 3 ? LOAD_3 : NONE;
                 end
+                if (past_opcode[d] == SYSTEM) return NONE; // a CSR instruction: no bins yet
                 if (past_opcode[d] inside {JAL, JALR}) return d == 3 ? LINK_3 : NONE;
                 return d == 1 ? ALU_1 : d == 2 ? ALU_2 : ALU_3;
             end
@@ -263,7 +265,8 @@ module cpu_cov (
 
     // Does the instruction in WB have an rs1 / rs2? In the others these bits are immediate.
     logic reads_rs1, reads_rs2;
-    assign reads_rs1 = wb_opcode inside {OP, OP_IMM, LOAD, STORE, BRANCH, JALR};
+    assign reads_rs1 = wb_opcode inside {OP, OP_IMM, LOAD, STORE, BRANCH, JALR} ||
+                       (wb_opcode == SYSTEM && !mem_wb_instruction[14]); // CSR instruction, not an immediate form
     assign reads_rs2 = wb_opcode inside {OP, STORE, BRANCH};
 
     // Both of the last two instructions wrote the register that this one reads, so EX/MEM and MEM/WB both match

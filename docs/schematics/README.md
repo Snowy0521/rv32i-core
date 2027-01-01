@@ -7,6 +7,7 @@ Block-level schematics of every module in `rtl/`, drawn from the RTL.
 | `alu` | ![alu](alu.svg) |
 | `register_file` | ![register_file](register_file.svg) |
 | `memory` | ![memory](memory.svg) |
+| `csr_file`, with the CSR logic in MEM | ![csr_file](csr_file.svg) |
 | `cpu` (5-stage pipeline) | ![cpu](cpu.svg) |
 
 Colors: blue = combinational, orange = state (registers / memories), green = control / decode, red = hazard handling, grey = pipeline register. Solid lines are data, dashed red lines are control / hazard signals. A wire ending in a name only (no source drawn) is a net label: it connects to the signal of that name.

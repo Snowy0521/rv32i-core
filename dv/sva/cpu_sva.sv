@@ -8,7 +8,7 @@ module cpu_sva (
     input logic        reset,
 
     // Pipeline control
-    input logic        stall,                   // load-use: the instruction in ID has to wait one cycle
+    input logic        stall,                   // the instruction in ID needs the load or CSR instruction in EX and waits
     input logic        flush,                   // a jump or taken branch throws IF and ID away
     input logic        jump_taken_ex,           // there is a jump in EX
     input logic        branch_condition_met,    // the branch in MEM is taken
@@ -39,13 +39,15 @@ module cpu_sva (
     // wb_rs1 / wb_rs2 are x0 if the instruction does not read rs1 / rs2: those bits are then something else.
     logic [6:0] wb_opcode;
     logic [4:0] wb_rd, wb_rs1, wb_rs2;
-    logic       wb_is_load, wb_is_jump;
+    logic       wb_is_csr, wb_is_late, wb_is_jump;
     assign wb_opcode  = mem_wb_instruction[6:0];
-    assign wb_is_load = mem_wb_valid && wb_opcode == 7'b0000011;
+    assign wb_is_csr  = wb_opcode == 7'b1110011 && mem_wb_instruction[13:12] != 2'b00;
+    assign wb_is_late = mem_wb_valid && (wb_opcode == 7'b0000011 || wb_is_csr); // load or CSR: rd is known in MEM, not in EX
     assign wb_is_jump = mem_wb_valid && wb_opcode inside {7'b1101111, 7'b1100111}; // JAL, JALR
-    assign wb_rd      = mem_wb_instruction[11:7]; // only used for loads
+    assign wb_rd      = mem_wb_instruction[11:7]; // only used for loads and CSR instructions
     assign wb_rs1     = wb_opcode inside {7'b0110011, 7'b0010011, 7'b0000011, 7'b0100011, 7'b1100011, 7'b1100111}
-                        ? mem_wb_instruction[19:15] : 5'd0; // R-type, I-type, load, store, branch, JALR
+                        || (wb_is_csr && !mem_wb_instruction[14]) // not the immediate forms
+                        ? mem_wb_instruction[19:15] : 5'd0; // R-type, I-type, load, store, branch, JALR, CSR
     assign wb_rs2     = wb_opcode inside {7'b0110011, 7'b0100011, 7'b1100011}
                         ? mem_wb_instruction[24:20] : 5'd0; // R-type, store, branch
 
@@ -55,7 +57,7 @@ module cpu_sva (
         dmem_write |=> mem_wb_valid && mem_wb_mem_write_enable)
         else $error("memory write to 0x%h, but no store retires", $past(dmem_addr));
 
-    // The instruction in ID waits for the load in EX, so IF and ID must not move, or an instruction is
+    // The instruction in ID waits for the load or CSR instruction in EX, so IF and ID must not move, or an instruction is
     // lost. EX gets a bubble, or the waiting instruction is in ID and EX and executes twice.
     // A flush wins over the stall: then both are on the wrong path and must not be kept.
     a_stall_holds: assert property (@(posedge clk) disable iff (reset)
@@ -65,20 +67,20 @@ module cpu_sva (
                     $past(pc), pc, id_ex_valid);
 
     // The other half of a_stall_holds: was there a stall when one was needed? An instruction that reads the
-    // result of the load in front of it has to wait one cycle, so it cannot retire in the very next cycle.
+    // result of the load or CSR instruction in front of it has to wait one cycle, so it cannot retire in the very next cycle.
     // Looks only at what retires: neither `stall` nor the values, which can be right by chance.
     a_load_use: assert property (@(posedge clk) disable iff (reset)
-        wb_is_load && wb_rd != 5'd0 |=>
+        wb_is_late && wb_rd != 5'd0 |=>
         !(mem_wb_valid && (wb_rs1 == $past(wb_rd) || wb_rs2 == $past(wb_rd))))
-        else $error("0x%h reads x%0d right behind the load of it: no stall", mem_wb_instruction, $past(wb_rd));
+        else $error("0x%h reads x%0d right behind the load or CSR read of it: no stall", mem_wb_instruction, $past(wb_rd));
 
     // The other direction of a_load_use: no stall that nobody needs. It only costs a cycle, so the results are
-    // right and the comparison with Spike passes. An empty cycle in WB directly behind a load can only be a
-    // stall (a flush is at least one instruction further back), so the next one must read the loaded register.
+    // right and the comparison with Spike passes. An empty cycle in WB directly behind a load or CSR instruction can only be a
+    // stall (a flush is at least one instruction further back), so the next one must read its rd.
     a_stall_needed: assert property (@(posedge clk) disable iff (reset)
-        $past(wb_is_load) && !mem_wb_valid |=>
+        $past(wb_is_late) && !mem_wb_valid |=>
         mem_wb_valid && $past(wb_rd, 2) != 5'd0 && (wb_rs1 == $past(wb_rd, 2) || wb_rs2 == $past(wb_rd, 2)))
-        else $error("stall behind a load of x%0d, but 0x%h does not read it", $past(wb_rd, 2), mem_wb_instruction);
+        else $error("stall behind a load or CSR read of x%0d, but 0x%h does not read it", $past(wb_rd, 2), mem_wb_instruction);
 
     // A branch is decided in MEM, so the three instructions behind it (IF, ID, EX) are on the wrong path
     // and become bubbles. The branch itself is on the right path and retires.
@@ -103,13 +105,13 @@ module cpu_sva (
         $past(flush, 5) |-> mem_wb_valid)
         else $error("jump or taken branch, but nothing retires 5 cycles later: more than 2 or 3 cycles lost");
 
-    // An empty cycle in WB needs a reason: directly before it a load, a jump or a taken branch retired. Every other
+    // An empty cycle in WB needs a reason: directly before it a load, CSR instruction, jump or taken branch retired. Every other
     // instruction must be followed by the next one at once, forwarding makes that possible.
     // branch_condition_met is from MEM, one cycle before the branch is in WB.
     a_bubble_reason: assert property (@(posedge clk) disable iff (reset)
         $past(mem_wb_valid) && !mem_wb_valid |->
-        $past(wb_is_load) || $past(wb_is_jump) || $past(branch_condition_met, 2))
-        else $error("empty cycle in WB behind 0x%h, which is no load, jump or taken branch", $past(mem_wb_instruction));
+        $past(wb_is_late) || $past(wb_is_jump) || $past(branch_condition_met, 2))
+        else $error("empty cycle in WB behind 0x%h, which is no load, CSR instruction, jump or taken branch", $past(mem_wb_instruction));
 
     // x0 always reads 0, also right behind an instruction with rd = x0, whose result must not be forwarded.
     // Checked after forwarding: id_ex_rs1_data comes from the register file and is 0 even if forwarding is wrong.
