@@ -67,7 +67,7 @@ def run(suite, name, find, work_dir, mem_addr_bits, jobs, sim_name):
             text = f"NOT FOUND: {reason or m['desc']}"
             if not reason:
                 unexplained.append(m["id"])
-        if must_fire(m) and f"assertion {m['sva']}:" not in text:
+        if must_fire(m) and not any(f"assertion {a}:" in text for a in m["sva"].split()):
             silent.append(m["id"])
         print(f"{m['id']:<28}{text}")
 

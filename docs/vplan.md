@@ -107,7 +107,7 @@ The CSR instructions, ECALL, EBREAK and MRET are in the core, the other exceptio
 | CSR-6 | rd of a CSR instruction used by the next instruction: one stall, as behind a load | Test 39, counting cycles; also rs1 of a CSR instruction behind a load. `a_load_use`, `a_stall_needed`; Spike | `cg_depend`: reader `csr`; writers `csr_stall`, `csr_2`, `csr_3` | m79, m85 | Closed |
 | TRAP-1 | An exception goes to `mtvec` and sets `mepc` (address of the instruction itself), `mcause` and `mtval`, see the table below | ECALL, EBREAK: Tests 42, 43; Spike. The rest: directed; Spike | `cg_trap`: `what`; the other four causes: none yet | m88, m89, m90; causes 4 and 6 swapped | Planned. ECALL, EBREAK: Closed |
 | TRAP-2 | An exception moves MIE to MPIE and clears MIE. MRET moves it back and goes to `mepc` | Test 42 with MIE 1, Test 43 with MIE 0; Spike | `cg_trap`: `what_x_enable` | m91, m92 | Closed |
-| TRAP-3 | Precise: everything older completes. The instruction itself and everything younger changes no register, memory or CSR | Tests 42, 43; Spike and final memory. Misaligned loads and stores: directed; assertion | `cg_flush`: `trap_1`, `trap_2`, `trap_3` | m93, m94, m95, m96; a misaligned load writes rd; a misaligned store writes memory | Open: no assertion. Misaligned: planned |
+| TRAP-3 | Precise: everything older completes. The instruction itself and everything younger changes no register, memory or CSR | Tests 42, 43; `a_trap_flushes`, `a_mret_flushes`; Spike and final memory. Misaligned loads and stores: directed; assertion | `cg_flush`: `trap_1`, `trap_2`, `trap_3` | m93, m94, m95, m96; a misaligned load writes rd; a misaligned store writes memory | Planned. ECALL, EBREAK, MRET: Closed |
 | TRAP-4 | On the wrong path of a branch or jump, an illegal instruction, ECALL, MRET or CSR write has no effect | Tests 40, 46; `a_csr_write_retires`; Spike. Illegal instruction: directed; Spike | `cg_flush`: `csr`, `trap`; illegal instruction: none yet | m80, m99, m100 | Planned. All but the illegal instruction: Closed |
 | TRAP-5 | Two instructions with an exception: the older one is reported, even if the younger one is found first (misaligned LW, then an illegal instruction) | directed; Spike | younger one in EX, ID | the exception found first wins | Planned |
 | TRAP-6 | Exception or MRET in MEM together with a jump in EX, or with a stall: MEM wins | Tests 44, 45; Spike | `cg_trap`: `what_x_against` | m97, m98 | Closed |
@@ -144,4 +144,4 @@ The testbench check in LIM-1 still rejects what will be an illegal instruction e
 
 1. Bins for LS-1 and LS-2 (instruction, byte position, sign), LS-3 (sign of the offset), ALU-1 and ALU-2 (operand values), JMP-1 (direction, distance), JMP-3 (rd = rs1), and REG-1.
 2. RST-2, LIM-1 and LIM-4.
-3. An assertion for TRAP-3. Then illegal instructions (with CSR-4) and misaligned addresses.
+3. Illegal instructions (with CSR-4) and misaligned addresses.

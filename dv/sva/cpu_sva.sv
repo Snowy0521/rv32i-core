@@ -101,6 +101,19 @@ module cpu_sva (
         else $error("taken branch, then valid in ID EX MEM WB = %b%b%b%b, not 0001",
                     if_id_valid, id_ex_valid, ex_mem_valid, mem_wb_valid);
 
+    // An exception also takes effect in MEM and throws away the three instructions behind it. Unlike a branch it does
+    // not complete itself, so WB is empty too.
+    a_trap_flushes: assert property (@(posedge clk) disable iff (reset)
+        trap_mem |=> !if_id_valid && !id_ex_valid && !ex_mem_valid && !mem_wb_valid)
+        else $error("exception, then valid in ID EX MEM WB = %b%b%b%b, not 0000",
+                    if_id_valid, id_ex_valid, ex_mem_valid, mem_wb_valid);
+
+    // MRET has no exception: it retires, like a taken branch.
+    a_mret_flushes: assert property (@(posedge clk) disable iff (reset)
+        mret_mem |=> !if_id_valid && !id_ex_valid && !ex_mem_valid && mem_wb_valid)
+        else $error("mret, then valid in ID EX MEM WB = %b%b%b%b, not 0001",
+                    if_id_valid, id_ex_valid, ex_mem_valid, mem_wb_valid);
+
     // A jump is decided in EX, so only the two instructions behind it (IF, ID) become bubbles; the jump goes
     // on to MEM. Not if MEM changes the PC too: then the jump itself is on the wrong path. Nothing is said
     // about WB: the instruction in front of the jump may be a bubble or not.

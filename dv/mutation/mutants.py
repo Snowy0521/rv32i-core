@@ -12,7 +12,8 @@ Fields:
   note    for surviving mutants: why it is allowed to survive
   misses  for mutants that `make test` kills but another suite does not: {suite: why}.
           suite is "arch" (make arch-mutants) or "random" (make random-mutants)
-  sva     the assertion in dv/sva that must catch it in `make sva-mutants`
+  sva     the assertion in dv/sva that must catch it in `make sva-mutants`. "a_x a_y": one of them; the mutant breaks
+          both, and the program decides which one fires first
   kind    bug category from KINDS below; required for new mutants (number > KIND_REQUIRED_AFTER)
 
 When a known gap is closed by a new test, change its expect to "killed" and add a killer.
@@ -426,7 +427,7 @@ MUTANTS = [
         edits=[(CPU, "if (reset || flush) begin", "if (reset || (flush && !stall)) begin")],
         expect="killed", killer="[FAIL] mem[0xd4] load-use behind taken branch", kind="priority",
         misses={"arch": "no load-use pair directly behind a taken branch"},
-        sva="a_branch_flushes",
+        sva="a_branch_flushes a_trap_flushes",
     ),
     dict(
         id="m44_stall_pc_moves",
@@ -858,6 +859,7 @@ MUTANTS = [
                 'end else if (branch_condition_met || mret_mem) begin')],
         expect="killed", killer="[FAIL] mem[0x200] ecall, mret: stores behind them do nothing", kind="pipeline",
         misses={"arch": NO_TRAP},
+        sva="a_trap_flushes",
     ),
     dict(
         id="m94_trap_keeps_if_id",
@@ -866,6 +868,7 @@ MUTANTS = [
                 'assign flush = jump_taken_ex || branch_condition_met || mret_mem;')],
         expect="killed", killer="[FAIL] mem[0x21c] ecall, mret: csr writes behind them do nothing", kind="pipeline",
         misses={"arch": NO_TRAP},
+        sva="a_trap_flushes a_stall_holds",
     ),
     dict(
         id="m95_mret_keeps_ex",
@@ -874,6 +877,7 @@ MUTANTS = [
                 'end else if (branch_condition_met || trap_mem) begin')],
         expect="killed", killer="[FAIL] mem[0x200] ecall, mret: stores behind them do nothing", kind="pipeline",
         misses={"arch": NO_TRAP},
+        sva="a_mret_flushes",
     ),
     dict(
         id="m96_ecall_retires",
@@ -882,6 +886,7 @@ MUTANTS = [
                 'mem_wb_valid <= ex_mem_valid;')],
         expect="killed", killer="[FAIL] ecall does not retire", kind="pipeline",
         misses={"arch": NO_TRAP},
+        sva="a_trap_flushes",
     ),
     dict(
         id="m97_jump_over_trap",
