@@ -6,8 +6,8 @@
 //           <0-2 random instructions>
 //           beq   r, r, target_1             or: jal, jalr. Half of the branches are always taken,
 //                                            the others are a random compare
-//           <3 instructions>                 each one a load, a store, a branch, JAL or JALR to target_2, or a
-//                                            random ALU instruction, LUI or AUIPC
+//           <3 instructions>                 each one a load, a store, a branch, JAL or JALR to target_2, a
+//                                            CSR instruction, or a random ALU instruction, LUI or AUIPC
 //   target_1:
 //           <1-3 random instructions>
 //   target_2:
@@ -50,13 +50,14 @@ class wrong_path_stream extends branch_stream_base;
     endcase
 
     repeat (3) begin
-      case ($urandom_range(0, 5))
+      case ($urandom_range(0, 6))
         0: void'(add_rand_load(base));
         1: add_rand_store(base);
         2: add_branch(target_2, .always_taken(0));
         3: add_jal(target_2);
         4: add_jalr(t2, k);
         5: add_random(1);
+        6: add_rand_csr();
       endcase
     end
 

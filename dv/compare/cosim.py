@@ -105,7 +105,8 @@ def merge_coverage(suite, bases):
 
 
 def run_spike(spike, base, mem_addr_bits, max_insns, *options):
-    run([spike, "--isa=rv32i", f"-m0x{MEM_BASE:x}:{1 << mem_addr_bits}", f"--instructions={max_insns}",
+    # --priv=m: no user mode, so that mpp in mstatus is always 3, as in the core
+    run([spike, "--isa=rv32i_zicsr", "--priv=m", f"-m0x{MEM_BASE:x}:{1 << mem_addr_bits}", f"--instructions={max_insns}",
          "--log-commits", *options, f"{base}.elf"], Path(f"{base}.spike.trace"))
 
 

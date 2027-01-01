@@ -23,7 +23,8 @@ module cpu_cov (
     input logic [31:0] instruction,
     input logic mem_wb_valid,         // the instruction in WB retires
     input logic [31:0] mem_wb_instruction,
-    input logic [31:0] rd_data_wb     // the value it writes to rd
+    input logic [31:0] rd_data_wb,    // the value it writes to rd
+    input logic [31:0] mem_wb_alu_result // for a CSR instruction: rs1 or the immediate
 );
     localparam logic [6:0] OP = 7'h33, OP_IMM = 7'h13, LOAD = 7'h03, STORE = 7'h23, BRANCH = 7'h63,
                            JALR = 7'h67, JAL = 7'h6F, LUI = 7'h37, AUIPC = 7'h17, FENCE = 7'h0F, SYSTEM = 7'h73;
@@ -105,8 +106,8 @@ module cpu_cov (
         }
     endgroup
 
-    // Every instruction of RV32I that the core supports (all but ECALL and EBREAK). CSR instructions have no bins
-    // yet: the random programs do not contain them. Sampled in WB, because an
+    // Every instruction of RV32I that the core supports (all but ECALL and EBREAK). CSR instructions are in
+    // cg_csr. Sampled in WB, because an
     // instruction that gets there retires; in an earlier stage it may still be flushed.
     // {instruction[30], funct3, opcode}. Bit 30 separates ADD/SUB and SRL/SRA; elsewhere it can be immediate.
     // Bin names are in capitals because `and`, `or` and `xor` are keywords.
@@ -176,6 +177,7 @@ module cpu_cov (
             bins branch = {BRANCH};
             bins jal    = {JAL};
             bins jalr   = {JALR};
+            bins csr    = {SYSTEM};
         }
         position_x_flushed: cross position, flushed;
     endgroup
@@ -203,14 +205,15 @@ module cpu_cov (
         end
     end
 
-    typedef enum logic [2:0] {
+    typedef enum logic [3:0] {
         NONE,                     // x0, or written longer ago
         ALU_1, ALU_2, ALU_3,      // the number is the distance in cycles; ALU includes LUI and AUIPC
         LOAD_STALL,               // distance 2 with a bubble in between: the reader was right behind the load
         LOAD_2, LOAD_3,           // the same distances without a stall
+        CSR_STALL, CSR_2, CSR_3,  // the same for rd of a CSR instruction, which also comes from MEM
         LINK_3                    // return address of a jump, read by the instruction at its target
     } writer_t;
-    // No bins for a load at distance 1 (a_load_use forbids it) and a link at 1 or 2 (a_jump_flushes: two bubbles)
+    // No bins for a load or CSR instruction at distance 1 (a_load_use forbids it) and a link at 1 or 2 (a_jump_flushes: two bubbles)
 
     // Who wrote register r last. The nearest one counts, an older value is dead.
     function automatic writer_t writer_of(logic [4:0] r);
@@ -220,7 +223,10 @@ module cpu_cov (
                     if (d == 2) return past_valid[1] ? LOAD_2 : LOAD_STALL;
                     return d == 3 ? LOAD_3 : NONE;
                 end
-                if (past_opcode[d] == SYSTEM) return NONE; // a CSR instruction: no bins yet
+                if (past_opcode[d] == SYSTEM) begin
+                    if (d == 2) return past_valid[1] ? CSR_2 : CSR_STALL;
+                    return d == 3 ? CSR_3 : NONE;
+                end
                 if (past_opcode[d] inside {JAL, JALR}) return d == 3 ? LINK_3 : NONE;
                 return d == 1 ? ALU_1 : d == 2 ? ALU_2 : ALU_3;
             end
@@ -234,15 +240,22 @@ module cpu_cov (
         rs2_writer = writer_of(mem_wb_instruction[24:20]);
     end
 
+    // Does the instruction in WB have an rs1 / rs2? In the others these bits are immediate.
+    logic reads_rs1, reads_rs2;
+    assign reads_rs1 = wb_opcode inside {OP, OP_IMM, LOAD, STORE, BRANCH, JALR} ||
+                       (wb_opcode == SYSTEM && !mem_wb_instruction[14]); // CSR instruction, not an immediate form
+    assign reads_rs2 = wb_opcode inside {OP, STORE, BRANCH};
+
     covergroup cg_depend;
         // The instructions that read rs1 / rs2; the others have no bin
-        rs1_reader: coverpoint wb_opcode {
+        rs1_reader: coverpoint wb_opcode iff (reads_rs1) {
             bins op         = {OP};
             bins op_imm     = {OP_IMM};
             bins load_base  = {LOAD};
             bins store_base = {STORE};
             bins branch     = {BRANCH};
             bins jalr       = {JALR};
+            bins csr        = {SYSTEM}; // not the immediate forms
         }
         rs2_reader: coverpoint wb_opcode {
             bins op         = {OP};
@@ -252,22 +265,18 @@ module cpu_cov (
         rs1_writer: coverpoint rs1_writer {
             bins alu_1 = {ALU_1}; bins alu_2 = {ALU_2}; bins alu_3 = {ALU_3};
             bins load_stall = {LOAD_STALL}; bins load_2 = {LOAD_2}; bins load_3 = {LOAD_3};
+            bins csr_stall = {CSR_STALL}; bins csr_2 = {CSR_2}; bins csr_3 = {CSR_3};
             bins link_3 = {LINK_3};
         }
         rs2_writer: coverpoint rs2_writer {
             bins alu_1 = {ALU_1}; bins alu_2 = {ALU_2}; bins alu_3 = {ALU_3};
             bins load_stall = {LOAD_STALL}; bins load_2 = {LOAD_2}; bins load_3 = {LOAD_3};
+            bins csr_stall = {CSR_STALL}; bins csr_2 = {CSR_2}; bins csr_3 = {CSR_3};
             bins link_3 = {LINK_3};
         }
         rs1: cross rs1_reader, rs1_writer;
         rs2: cross rs2_reader, rs2_writer;
     endgroup
-
-    // Does the instruction in WB have an rs1 / rs2? In the others these bits are immediate.
-    logic reads_rs1, reads_rs2;
-    assign reads_rs1 = wb_opcode inside {OP, OP_IMM, LOAD, STORE, BRANCH, JALR} ||
-                       (wb_opcode == SYSTEM && !mem_wb_instruction[14]); // CSR instruction, not an immediate form
-    assign reads_rs2 = wb_opcode inside {OP, STORE, BRANCH};
 
     // Both of the last two instructions wrote the register that this one reads, so EX/MEM and MEM/WB both match
     // and the newer value must win. cg_depend only shows the nearest writer. x0 is never written.
@@ -330,6 +339,49 @@ module cpu_cov (
         }
     endgroup
 
+    // CSR instructions. rs1_field is the number of rs1 or the 5-bit immediate.
+    logic [2:0]  wb_funct3;
+    logic [11:0] wb_csr;
+    logic        csr_reads_only; // CSRRS, CSRRC with x0 or 0
+    assign wb_funct3 = mem_wb_instruction[14:12];
+    assign wb_csr = mem_wb_instruction[31:20];
+    assign csr_reads_only = wb_funct3[1] && mem_wb_instruction[19:15] == 5'd0;
+
+    // The last two cycles: did a CSR instruction write, and which CSR?
+    logic [2:1]       past_csr_write;
+    logic [2:1][11:0] past_csr;
+    always_ff @(posedge clk) begin
+        if (reset) past_csr_write <= '0;
+        else past_csr_write <= {past_csr_write[1], mem_wb_valid && wb_opcode == SYSTEM && !csr_reads_only};
+        past_csr <= {past_csr[1], wb_csr};
+    end
+
+    covergroup cg_csr;
+        form: coverpoint wb_funct3 {
+            bins csrrw  = {3'b001}; bins csrrs  = {3'b010}; bins csrrc  = {3'b011};
+            bins csrrwi = {3'b101}; bins csrrsi = {3'b110}; bins csrrci = {3'b111};
+        }
+        csr: coverpoint wb_csr {
+            bins mstatus = {12'h300}; bins mtvec = {12'h305}; bins mscratch = {12'h340};
+            bins mepc = {12'h341}; bins mcause = {12'h342}; bins mtval = {12'h343};
+        }
+        form_x_csr: cross form, csr;
+        mhartid: coverpoint wb_csr { bins read = {12'hF14}; } // read-only, so not in the cross
+        // Whether CSRRS and CSRRC write depends on the number of rs1, not on its value
+        no_write: coverpoint wb_funct3 iff (csr_reads_only) {
+            bins csrrs  = {3'b010}; bins csrrc  = {3'b011};
+            bins csrrsi = {3'b110}; bins csrrci = {3'b111};
+        }
+        zero_in_register: coverpoint wb_funct3 iff (mem_wb_instruction[19:15] != 5'd0 && mem_wb_alu_result == 32'd0) {
+            bins csrrs = {3'b010}; bins csrrc = {3'b011};
+        }
+        // The same CSR was written 1 or 2 cycles ago: must read the new value, without forwarding or a stall
+        behind_write: coverpoint {past_csr_write[2] && past_csr[2] == wb_csr, past_csr_write[1] && past_csr[1] == wb_csr} {
+            wildcard bins distance_1 = {2'b?1};
+            bins distance_2 = {2'b10};
+        }
+    endgroup
+
     cg_control control_cov = new;
     cg_forward forward_cov = new;
     cg_branch  branch_cov  = new;
@@ -339,6 +391,7 @@ module cpu_cov (
     cg_priority priority_cov = new;
     cg_x0      x0_cov      = new;
     cg_no_stall no_stall_cov = new;
+    cg_csr     csr_cov     = new;
     cg_flush   flush_cov   = new;
 
     task automatic sample_flush(input position_t position, input logic [6:0] op);
@@ -365,6 +418,7 @@ module cpu_cov (
                 priority_cov.sample();
                 x0_cov.sample();
                 no_stall_cov.sample();
+                if (wb_opcode == SYSTEM) csr_cov.sample();
             end
             if (branch_condition_met) begin
                 if (id_ex_valid) sample_flush(BRANCH_1, id_ex_opcode);

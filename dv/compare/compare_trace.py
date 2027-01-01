@@ -4,8 +4,8 @@
   DUT    tb_firmware.v +trace         0x80000050 (0x02112623) mem 0x8000fffc 0x8000000c
   Spike  --log-commits        core   0: 3 0x80000050 (0x02112623) mem 0x8000fffc 0x8000000c
 
-Every retired instruction must match in PC, encoding, rd and its value, memory address and
-store data. Values are compared as numbers; the access width is part of the encoding.
+Every retired instruction must match in PC, encoding, rd and its value, the CSR it writes and the
+new value, memory address and store data. Values are compared as numbers; the access width is part of the encoding.
 
 Two parts of the Spike log have no counterpart in the DUT trace and are cut off:
   - the boot ROM, which runs before the first instruction at --start;
@@ -28,6 +28,7 @@ LINE = re.compile(
     r"(?:core\s+\d+: \d )?"                                         # Spike only: hart, privilege
     r"0x(?P<pc>[0-9a-f]+) \(0x(?P<insn>[0-9a-f]+)\)"
     r"(?:\s+x(?P<rd>\d+)\s+0x(?P<rd_val>[0-9a-f]+))?"               # register write
+    r"(?:\s+c(?P<csr>\d+)_\w+ 0x(?P<csr_val>[0-9a-f]+))?"            # CSR write: number, new value
     r"(?:\s+mem 0x(?P<addr>[0-9a-f]+)(?: 0x(?P<data>[0-9a-f]+))?)?"  # load: address; store: + data
     r"\s*"
 )
@@ -46,13 +47,15 @@ class Retired(NamedTuple):
     rd_val: Optional[int]
     addr: Optional[int]
     data: Optional[int]
+    csr: Optional[int]
+    csr_val: Optional[int]
 
 
 def parse_line(line):
     m = LINE.fullmatch(line)
     if not m:
         return None
-    return Retired(**{name: None if text is None else int(text, 10 if name == "rd" else 16)
+    return Retired(**{name: None if text is None else int(text, 10 if name in ("rd", "csr") else 16)
                       for name, text in m.groupdict().items()})
 
 
@@ -112,6 +115,8 @@ def show(r, dis):
     text = f"0x{r.pc:08x} (0x{r.insn:08x})"
     if r.rd is not None:
         text += f" x{r.rd}=0x{r.rd_val:08x}"
+    if r.csr is not None:
+        text += f" csr 0x{r.csr:x}=0x{r.csr_val:08x}"
     if r.addr is not None:
         text += f" mem[0x{r.addr:08x}]"
     if r.data is not None:

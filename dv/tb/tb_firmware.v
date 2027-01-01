@@ -18,7 +18,8 @@
 //                                                    data is only the stored bytes, as in Spike:
 //                                                    2 hex digits for sb, 4 for sh, 8 for sw
 //   0x80000030 (0x01c12083) x1  0x8000000c mem 0x8000fffc  load: value and address (address only if rd = x0)
-//   0x80000014 (0x0000006f)                          neither
+//   0x80000018 (0x34011073) c832_csr 0x0000000c      CSR write: number in decimal, new value as the CSR keeps it
+//   0x80000014 (0x0000006f)                          none of these
 //
 // Stops with FAIL when the program does something the core does not support and would otherwise
 // get silently wrong: an access outside memory, or an instruction that is not in RV32I.
@@ -120,6 +121,23 @@ module tb_firmware #(
         reset = 0;
     end
 
+    // The value of a CSR as software reads it. In WB: a CSR instruction writes in MEM, so its new value is there, and the
+    // one behind it has not written yet.
+    function automatic logic [31:0] csr_value(input logic [11:0] addr);
+        case (addr)
+            12'h300: csr_value = {19'b0, 2'b11, 3'b0, uut.csr_file_inst.mpie, 3'b0, uut.csr_file_inst.mie, 3'b0};
+            12'h305: csr_value = {uut.csr_file_inst.mtvec, 2'b0};
+            12'h340: csr_value = uut.csr_file_inst.mscratch;
+            12'h341: csr_value = {uut.csr_file_inst.mepc, 2'b0};
+            12'h342: csr_value = uut.csr_file_inst.mcause;
+            12'h343: csr_value = uut.csr_file_inst.mtval;
+            default: csr_value = 32'b0;
+        endcase
+    endfunction
+
+    logic wb_csr_we; // the instruction in WB wrote a CSR
+    always @(posedge clk) wb_csr_we <= uut.csr_we;
+
     // Sample on negedge: pipeline registers change on posedge.
     always @(negedge clk) begin
         if (!reset) begin
@@ -131,6 +149,8 @@ module tb_firmware #(
                 $write("0x%h (0x%h)", uut.mem_wb_pc_plus4 - 4, uut.mem_wb_instruction);
                 if (uut.mem_wb_reg_write_enable && uut.mem_wb_rd_addr != 0)
                     $write(" x%-2d 0x%h", uut.mem_wb_rd_addr, uut.rd_data_wb);
+                if (wb_csr_we)
+                    $write(" c%0d_csr 0x%h", uut.mem_wb_instruction[31:20], csr_value(uut.mem_wb_instruction[31:20]));
                 // Separate from the register write: a load to x0 still reads memory
                 if (uut.mem_wb_instruction[6:0] == OPCODE_LOAD)
                     $write(" mem 0x%h", uut.mem_wb_alu_result);

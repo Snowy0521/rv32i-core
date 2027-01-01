@@ -49,7 +49,7 @@ KINDS = {
 
 KIND_REQUIRED_AFTER = 38  # m1..m38 predate the kind field; add kind when touching them
 
-NO_CSR = {"arch": "no CSR instructions in the programs", "random": "no CSR instructions in the programs"}
+NO_CSR = "no CSR instructions in the programs"
 CSR_FILE = "rtl/csr_file.v"
 CPU = "rtl/cpu.v"
 ALU = "rtl/alu.v"
@@ -673,7 +673,7 @@ MUTANTS = [
                (CPU, "2'b11:   csr_wdata = csr_rdata & ~",
                 "2'b10:   csr_wdata = csr_rdata & ~")],
         expect="killed", killer="[FAIL] mem[0x18c] csrrs, new value", kind="decode",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m75_csr_rd_new",
@@ -681,7 +681,7 @@ MUTANTS = [
         edits=[(CPU, 'ex_mem_is_csr ? csr_rdata',
                 'ex_mem_is_csr ? csr_wdata')],
         expect="killed", killer="[FAIL] mem[0x180] csrrw, old value to rd", kind="operand",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m76_csrrw_x0",
@@ -689,7 +689,7 @@ MUTANTS = [
         edits=[(CPU, "(ex_mem_funct3[1:0] == 2'b01 || rs1_field != 5'd0)",
                 "(rs1_field != 5'd0)")],
         expect="killed", killer="[FAIL] mem[0x1b0] csrrw with x0 writes", kind="decode",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m77_mepc_low_bits",
@@ -703,7 +703,7 @@ MUTANTS = [
                (CSR_FILE, 'mepc     <= wdata[31:2];',
                 'mepc     <= wdata;')],
         expect="killed", killer="[FAIL] mem[0x1c0] mepc, all ones", kind="decode",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m78_csr_imm_is_reg",
@@ -713,7 +713,7 @@ MUTANTS = [
                (CPU, "imm = funct3[2] ? {27'b0, if_id_instruction[19:15]} : 32'b0;",
                 "imm = 32'b0;")],
         expect="killed", killer="[FAIL] mem[0x19c] csrrwi, new value", kind="operand",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m79_no_stall_csr_rd",
@@ -721,7 +721,8 @@ MUTANTS = [
         edits=[(CPU, 'assign stall = id_ex_valid && id_ex_mem_to_reg &&',
                 'assign stall = id_ex_valid && id_ex_mem_read_enable &&')],
         expect="killed", killer="[FAIL] cycles: rd of a csr instruction, used at once", kind="pipeline",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
+        sva="a_load_use",
     ),
     dict(
         id="m80_wrong_path_csr",
@@ -733,7 +734,7 @@ MUTANTS = [
                (CPU, 'assign csr_we = ex_mem_valid && ',
                 'assign csr_we = ')],
         expect="killed", killer="[FAIL] mem[0x1f0] csr write behind taken branch", kind="pipeline",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m81_csr_write_late",
@@ -751,7 +752,7 @@ MUTANTS = [
                (CPU, '.wdata(csr_wdata)',
                 '.wdata_mem(csr_wdata)')],
         expect="killed", killer="[FAIL] mem[0x1e8] csr read behind csr write", kind="pipeline",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m82_mpp_zero",
@@ -759,7 +760,7 @@ MUTANTS = [
         edits=[(CSR_FILE, "{19'b0, 2'b11, 3'b0,",
                 "{19'b0, 2'b00, 3'b0,")],
         expect="killed", killer="[FAIL] mem[0x1b4] mstatus, all ones", kind="stuck",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m83_mtval_writes_mcause",
@@ -767,7 +768,7 @@ MUTANTS = [
         edits=[(CSR_FILE, 'MTVAL:    mtval    <= wdata;',
                 'MTVAL: begin mtval <= wdata; mcause <= wdata; end')],
         expect="killed", killer="[FAIL] mem[0x1e0] mcause", kind="decode",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m84_reset_mie",
@@ -775,7 +776,7 @@ MUTANTS = [
         edits=[(CSR_FILE, "mie      <= 1'b0;",
                 "mie      <= 1'b1;")],
         expect="killed", killer="[FAIL] mem[0x1f8] mstatus after reset", kind="stuck",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
     ),
     dict(
         id="m85_no_stall_csr_rs1",
@@ -783,6 +784,23 @@ MUTANTS = [
         edits=[(CPU, 'assign stall = id_ex_valid && id_ex_mem_to_reg &&',
                 'assign stall = id_ex_valid && id_ex_mem_to_reg && (opcode != OPCODE_SYSTEM) &&')],
         expect="killed", killer="[FAIL] mem[0x1ec] csr write of a loaded value", kind="pipeline",
-        misses=NO_CSR,
+        misses={"arch": NO_CSR},
+        sva="a_load_use",
+    ),
+    dict(
+        id="m86_csrrs_x0_writes",
+        desc="CSRRS and CSRRC also write if rs1 is x0: the old value, so only the write itself can be seen",
+        edits=[(CPU, "(ex_mem_funct3[1:0] == 2'b01 || rs1_field != 5'd0)",
+                "(ex_mem_funct3[1:0] == 2'b01 || rs1_field == rs1_field)")],
+        expect="killed", killer="[FAIL] csrrs with x0 only reads", kind="decode",
+        misses={"arch": NO_CSR},
+    ),
+    dict(
+        id="m87_csrrs_zero_value",
+        desc="CSRRS and CSRRC do not write if rs1 holds 0: looks at the value, not at the number of the register",
+        edits=[(CPU, "(ex_mem_funct3[1:0] == 2'b01 || rs1_field != 5'd0)",
+                "(ex_mem_funct3[1:0] == 2'b01 || csr_operand != 32'd0)")],
+        expect="killed", killer="[FAIL] csrrs with a register that is 0 writes", kind="decode",
+        misses={"arch": NO_CSR},
     ),
 ]

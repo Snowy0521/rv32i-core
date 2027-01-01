@@ -127,6 +127,61 @@ class branch_stream_base extends riscv_rand_instr_stream;
     instr_list.push_back(instr);
   endfunction
 
+  // A random branch that compares a and b, in either order
+  function void add_compare(riscv_reg_t a, riscv_reg_t b, string target);
+    riscv_instr_name_t names[$] = {BEQ, BNE, BLT, BGE, BLTU, BGEU};
+    riscv_instr branch = riscv_instr::get_rand_instr(.include_instr(names));
+    bit swap = $urandom_range(0, 1);
+    `DV_CHECK_RANDOMIZE_WITH_FATAL(branch, rs1 == (swap ? b : a); rs2 == (swap ? a : b);)
+    branch.imm_str = target;
+    branch.branch_assigned = 1'b1;  // keep this target, riscv-dv would pick a random one
+    instr_list.push_back(branch);
+  endfunction
+
+  // <form> <random rd>, <csr>, <rs1>
+  function void add_csr_reg(riscv_instr_name_t form, riscv_csr_t csr, riscv_reg_t a);
+    riscv_instr instr = riscv_instr::get_instr(form);
+    `DV_CHECK_RANDOMIZE_WITH_FATAL(instr,
+      rs1 == a;
+      !(rd inside {cfg.reserved_regs, reserved_rd});
+    )
+    instr.csr = csr;  // after randomize: riscv-dv only allows mscratch
+    instr_list.push_back(instr);
+  endfunction
+
+  function riscv_instr_name_t rand_csr_form();
+    riscv_instr_name_t names[3] = '{CSRRW, CSRRS, CSRRC};
+    return names[$urandom_range(0, 2)];
+  endfunction
+
+  // A CSR that takes any value. Not mtvec: bit 0 would select the vectored mode, which Spike has and the core has not.
+  function riscv_csr_t rand_csr();
+    riscv_csr_t csrs[5] = '{MSTATUS, MSCRATCH, MEPC, MCAUSE, MTVAL};
+    return csrs[$urandom_range(0, 4)];
+  endfunction
+
+  // Any form and any CSR, random rs1 or immediate. Often x0 or 0: then CSRRS and CSRRC only read.
+  function void add_rand_csr();
+    riscv_instr_name_t names[3] = '{CSRRWI, CSRRSI, CSRRCI};
+    riscv_instr instr;
+    bit zero = $urandom_range(0, 3) == 0;
+    case ($urandom_range(0, 8))
+      0: add_csr_reg($urandom_range(0, 1) ? CSRRS : CSRRC, MHARTID, ZERO);  // read-only
+      1, 2, 3, 4: add_csr_reg(rand_csr_form(), rand_csr(), zero ? ZERO : riscv_reg_t'($urandom_range(0, 31)));
+      default: begin
+        instr = riscv_instr::get_instr(names[$urandom_range(0, 2)]);
+        `DV_CHECK_RANDOMIZE_WITH_FATAL(instr, !(rd inside {cfg.reserved_regs, reserved_rd});)
+        instr.csr = rand_csr();
+        instr.imm_str = zero ? "0" : $sformatf("%0d", $urandom_range(0, 31));
+        if ($urandom_range(0, 4) == 0) begin
+          instr.csr = MTVEC;
+          instr.imm_str = $sformatf("%0d", 4 * $urandom_range(0, 7));
+        end
+        instr_list.push_back(instr);
+      end
+    endcase
+  endfunction
+
   // Call before set_label. atomic: riscv-dv must not insert anything between these instructions.
   function void make_atomic();
     foreach (instr_list[i]) begin

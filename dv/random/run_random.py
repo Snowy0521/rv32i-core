@@ -16,7 +16,7 @@ The generator is built once under build/random/ and rebuilt when its sources cha
 program takes 10 to 20 s, so the programs are kept and reused while the generator, its options and
 the seed stay the same. The simulations always run.
 user_extension/ adds streams that riscv-dv does not have: a jump right behind a branch, and a
-memory access right behind a branch or a jump.
+memory access right behind a branch or a jump, loaded values and CSRs as addresses, and CSR instructions.
 
 A run fails if any program mismatches, does not halt or cannot be generated, and also if the
 programs did not contain the situations they are meant to create (see SITUATIONS): a regression
@@ -78,7 +78,8 @@ SHOW = 3               # failing seeds printed in detail
 GEN_OPTIONS = [
     "+UVM_TESTNAME=riscv_instr_base_test", "+UVM_VERBOSITY=UVM_LOW", "+num_of_tests=1", "+start_idx=0",
     "+instr_cnt=500", "+num_of_sub_program=0",
-    # RV32I without traps, CSRs or compressed instructions
+    # RV32I without traps or compressed instructions. CSR instructions only come from user_extension/: the ones of
+    # riscv-dv itself use nothing but mscratch.
     "+bare_program_mode=1", "+boot_mode=m", "+disable_compressed_instr=1", "+no_csr_instr=1",
     "+no_ebreak=1", "+no_wfi=1", "+no_dret=1", "+no_fence=1",
 ]
@@ -93,6 +94,7 @@ STREAMS = [
     ("redirect_then_mem_stream", 60),               # user_extension/
     ("loaded_value_stream", 40),                    # user_extension/
     ("wrong_path_stream", 40),                      # user_extension/
+    ("csr_stream", 40),                             # user_extension/
 ]
 
 VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module", "riscv_instr_gen_tb_top",
@@ -100,9 +102,9 @@ VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module"
                   "-Wno-SYMRSVDWORD"]
 
 # Situations that the programs must contain, counted in the Spike trace. lu-: a load and right behind it an
-# instruction that uses the result, by what it uses it for. A total hid that some uses never happened.
+# instruction that uses the result, by what it uses it for. csr-use: the same behind a CSR instruction. A total hid that some uses never happened.
 SITUATIONS = ("lu-alu", "lu-ld-base", "lu-st-base", "lu-st-data", "lu-branch", "lu-jalr",
-              "br+jal", "br+jalr", "br+store", "br+load-use", "jump+store")
+              "lu-csr", "csr-use", "br+jal", "br+jalr", "br+store", "br+load-use", "br+csr", "jump+store")
 
 
 class Result(NamedTuple):
@@ -228,13 +230,17 @@ def reads(insn):
     opcode, rs1, rs2 = insn & 0x7F, insn >> 15 & 31, insn >> 20 & 31
     if opcode in (0x33, 0x23, 0x63):              # OP, STORE, BRANCH
         return {rs1, rs2}
+    if opcode == 0x73:                            # CSR instruction, unless an immediate form
+        return set() if insn >> 14 & 1 else {rs1}
     return {rs1} if opcode in (0x13, 0x03, 0x67) else set()  # OP-IMM, LOAD, JALR
 
 
 def load_uses(rd, insn):
     """The SITUATIONS lu-* for an instruction right behind a load to rd."""
-    by_rs1 = {0x33: "lu-alu", 0x13: "lu-alu", 0x03: "lu-ld-base", 0x23: "lu-st-base", 0x63: "lu-branch", 0x67: "lu-jalr"}
+    by_rs1 = {0x33: "lu-alu", 0x13: "lu-alu", 0x03: "lu-ld-base", 0x23: "lu-st-base", 0x63: "lu-branch", 0x67: "lu-jalr", 0x73: "lu-csr"}
     by_rs2 = {0x33: "lu-alu", 0x23: "lu-st-data", 0x63: "lu-branch"}
+    if rd not in reads(insn):  # also an immediate form of a CSR instruction with the same bits
+        return set()
     uses = {by_rs1.get(insn & 0x7F) if insn >> 15 & 31 == rd else None,
             by_rs2.get(insn & 0x7F) if insn >> 20 & 31 == rd else None}
     return uses - {None}
@@ -249,12 +255,15 @@ def count_situations(ref, image):
         if opcode == 0x03 and r.rd:
             for use in load_uses(r.rd, following.insn):
                 counts[use] += 1
+        if opcode == 0x73 and r.rd and r.rd in reads(following.insn):
+            counts["csr-use"] += 1
         if opcode == 0x63 and following.pc != r.pc + 4:
             behind, second = image[(r.pc + 4 - MEM_BASE) // 4] & 0x7F, image[(r.pc + 8 - MEM_BASE) // 4]
             loaded = image[(r.pc + 4 - MEM_BASE) // 4] >> 7 & 31
             counts["br+jal"] += behind == 0x6F
             counts["br+jalr"] += behind == 0x67
             counts["br+store"] += behind == 0x23
+            counts["br+csr"] += behind == 0x73
             counts["br+load-use"] += behind == 0x03 and loaded != 0 and loaded in reads(second)
         if opcode in (0x6F, 0x67):
             counts["jump+store"] += image[(r.pc + 4 - MEM_BASE) // 4] & 0x7F == 0x23
@@ -303,7 +312,7 @@ def run_seed(args, seed):
     try:
         generate(args, seed, base)
         # -mno-relax: relaxation would change the instructions that riscv-dv chose
-        must([f"{args.prefix}-gcc", "-march=rv32i", "-mabi=ilp32", "-mno-relax", "-static", "-nostdlib",
+        must([f"{args.prefix}-gcc", "-march=rv32i_zicsr", "-mabi=ilp32", "-mno-relax", "-static", "-nostdlib",
               "-nostartfiles", "-I", USER_EXT, "-T", args.riscv_dv / "scripts" / "link.ld",
               "-Wl,--no-warn-rwx-segments",
               # Spike dumps the memory between these two symbols: the whole program, .text to the stack

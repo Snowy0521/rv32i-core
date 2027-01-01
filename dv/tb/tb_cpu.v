@@ -214,6 +214,12 @@ module tb_cpu;
     int          retire_cycle [0:2047];
     int          cost_test, csr_cost_test; // number of the first instruction of Tests 32 and 39
 
+    // Test 41: did the instruction write a CSR? Not visible in a register: writing the old value back changes nothing.
+    logic        wrote_csr [0:2047];
+    int          csr_we_test;
+    logic        wb_csr_we = 0;
+    always @(posedge clk) wb_csr_we <= uut.csr_we; // written in MEM, so one cycle before it retires
+
     // Cycles from the retirement of instruction `from` to that of `to`, counted from instruction `first`
     task automatic check_cycles(input int first, from, to, expected, input string name);
         check(retire_cycle[first + to] - retire_cycle[first + from], expected, name);
@@ -331,6 +337,7 @@ module tb_cpu;
                 else begin
                     retired++;
                     retire_cycle[uut.mem_wb_pc_plus4[12:2] - 1] = cycles;
+                    wrote_csr[uut.mem_wb_pc_plus4[12:2] - 1] = wb_csr_we;
                     if (uut.mem_wb_pc_plus4 <= last_retired_pc_plus4)
                         $fatal(1, "PC went backwards: retired pc=0x%h after pc=0x%h",
                                uut.mem_wb_pc_plus4 - 4, last_retired_pc_plus4 - 4);
@@ -796,6 +803,21 @@ module tb_cpu;
         emit(CSR(CSRRS, 29, MSCRATCH, 0));
         emit(SW(29, 'h1F4, 0));       // mem[0x1F4] = 5
 
+        // Test 41: CSRRS and CSRRC only read if rs1 is x0 or the immediate is 0. Another register that holds 0 writes:
+        // the number decides, not the value.
+        emit(ADDI(11, 0, 0));
+        csr_we_test = n_inst;
+        emit(CSR(CSRRS,  29, MSCRATCH, 0));  // 0
+        emit(CSR(CSRRC,  29, MSCRATCH, 0));  // 1
+        emit(CSR(CSRRSI, 29, MSCRATCH, 0));  // 2
+        emit(CSR(CSRRCI, 29, MSCRATCH, 0));  // 3
+        emit(CSR(CSRRS,  29, MSCRATCH, 11)); // 4: x11 = 0
+        emit(CSR(CSRRC,  29, MSCRATCH, 11)); // 5
+        emit(CSR(CSRRWI, 29, MSCRATCH, 0));  // 6
+        emit(NOP());                         // 7
+        emit(CSR(CSRRS,  29, MSCRATCH, 0));  // 8: two cycles behind the write of 0, the old value was 5
+        emit(SW(29, 'h1FC, 0));              // mem[0x1FC] = 0
+
         // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
         // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
         // zeros in the program, which do nothing if they are executed.
@@ -1025,6 +1047,16 @@ module tb_cpu;
         // Test 40
         check_mem(32'h1F0, 32'h5, "csr write behind taken branch");
         check_mem(32'h1F4, 32'h5, "csr write behind jump");
+        // Test 41
+        check_mem(32'h1FC, 32'h0, "csr read two cycles behind a write");
+        check(32'(wrote_csr[csr_we_test + 0]), 0, "csrrs with x0 only reads");
+        check(32'(wrote_csr[csr_we_test + 1]), 0, "csrrc with x0 only reads");
+        check(32'(wrote_csr[csr_we_test + 2]), 0, "csrrsi with 0 only reads");
+        check(32'(wrote_csr[csr_we_test + 3]), 0, "csrrci with 0 only reads");
+        check(32'(wrote_csr[csr_we_test + 4]), 1, "csrrs with a register that is 0 writes");
+        check(32'(wrote_csr[csr_we_test + 5]), 1, "csrrc with a register that is 0 writes");
+        check(32'(wrote_csr[csr_we_test + 6]), 1, "csrrwi with 0 writes");
+        check(32'(wrote_csr[csr_we_test + 7]), 0, "nop writes no csr");
         // Test 35
         check_mem(32'h16C, 32'h0, "branch target 2 KB away");
         check_mem(32'h170, 32'h0, "jal target 2 KB away");

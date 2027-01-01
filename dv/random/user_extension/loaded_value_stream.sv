@@ -63,14 +63,4 @@ class loaded_value_stream extends branch_stream_base;
     set_label(instr_list.size() - 1, target);
   endfunction
 
-  function void add_compare(riscv_reg_t a, riscv_reg_t b, string target);
-    riscv_instr_name_t names[$] = {BEQ, BNE, BLT, BGE, BLTU, BGEU};
-    riscv_instr branch = riscv_instr::get_rand_instr(.include_instr(names));
-    bit swap = $urandom_range(0, 1);
-    `DV_CHECK_RANDOMIZE_WITH_FATAL(branch, rs1 == (swap ? b : a); rs2 == (swap ? a : b);)
-    branch.imm_str = target;
-    branch.branch_assigned = 1'b1;  // keep this target, riscv-dv would pick a random one
-    instr_list.push_back(branch);
-  endfunction
-
 endclass
