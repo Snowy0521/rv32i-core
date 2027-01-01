@@ -296,6 +296,36 @@ module tb_cpu;
             28: return "csrrsi mhartid, 1";  default: return "csrrci mhartid, 1";
         endcase
     endfunction
+    // Test 50: every misaligned load and store, at 0x3E0 to 0x3E7
+    localparam int N_MISALIGNED = 12;
+    function automatic logic [31:0] misaligned_addr(input int i);
+        case (i)
+            0, 2, 4, 7, 9:  return 'h3E1;
+            5, 10:          return 'h3E2;
+            default:        return 'h3E3;
+        endcase
+    endfunction
+    function automatic logic [31:0] misaligned_insn(input int i);
+        case (i)
+            0, 1:    return LH (29, misaligned_addr(i), 0);
+            2, 3:    return LHU(29, misaligned_addr(i), 0);
+            4, 5, 6: return LW (29, misaligned_addr(i), 0);
+            7, 8:    return SH (2, misaligned_addr(i), 0);
+            default: return SW (2, misaligned_addr(i), 0);
+        endcase
+    endfunction
+    function automatic string misaligned_name(input int i);
+        case (i)
+            0, 1:    return $sformatf("lh, address + %0d", misaligned_addr(i) % 4);
+            2, 3:    return $sformatf("lhu, address + %0d", misaligned_addr(i) % 4);
+            4, 5, 6: return $sformatf("lw, address + %0d", misaligned_addr(i) % 4);
+            7, 8:    return $sformatf("sh, address + %0d", misaligned_addr(i) % 4);
+            default: return $sformatf("sw, address + %0d", misaligned_addr(i) % 4);
+        endcase
+    endfunction
+    logic [31:0] alu_link;    // Test 53: a return address
+    int misaligned_reads = 0; // cycles in which the memory was read at 0x3E0 to 0x3E7
+    int older_inst;           // Test 51
     int illegal_inst [0:N_ILLEGAL-1];
     int illegal_causes; // how many of them had mcause 2
     int illegal_jumps = 0;     // cycles in which the PC was the target of the illegal jalr
@@ -425,6 +455,7 @@ module tb_cpu;
             if (uut.flush) flush_cycles++;
             if (uut.pc == 32'hFFFF_FFFC) illegal_jumps++;
             if (wb_csr_we && !uut.mem_wb_valid) lost_csr_writes++;
+            if (uut.data_memory.mem_read && uut.data_memory.addr[31:3] == 'h3E0 / 8) misaligned_reads++;
             if (uut.mem_wb_valid) begin
                 // RV32I without C: every retired PC is 4-byte aligned
                 if (uut.mem_wb_pc_plus4[1:0] != 2'b00)
@@ -1005,6 +1036,54 @@ module tb_cpu;
         emit(ADDI(29, 29, 1));        // x29 = 3
         emit(SW(29, 'h2F0, 0));       // handler: whoever gets here too early has a smaller x29
 
+        // Test 50: misaligned loads and stores. Each has its own handler, as in Test 47
+        emit(ADDI(29, 0, 1));
+        for (int i = 0; i < N_MISALIGNED; i++) begin
+            emit_la(11, 3);
+            emit(CSR(CSRRW, 0, MTVEC, 11));
+            emit(misaligned_insn(i));
+            emit(ADDI(29, 29, 1));    // must do nothing. Behind a load it also stalls
+            emit_save(MTVAL, 'h380 + 4 * i); // handler
+            emit_save(MCAUSE, 'h3B0 + 4 * i);
+        end
+        emit(SW(29, 'h3E8, 0));
+
+        // Test 51: three exceptions in a row. The two younger ones are found in ID, as early as or earlier than that of
+        // the load in EX, but the oldest one counts
+        emit_la(11, 5);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        older_inst = n_inst;
+        emit(LW(29, 'h3E2, 0));
+        emit(illegal_insn(4));
+        emit(ECALL);
+        emit(NOP());
+        emit_save(MEPC, 'h3EC);       // handler
+        emit_save(MCAUSE, 'h3F0);
+        emit_save(MTVAL, 'h3F4);
+
+        // Test 52: misaligned loads and stores on the wrong path of a branch and a jump do nothing
+        emit(ADDI(29, 0, 1));
+        emit_la(11, 10);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        emit(BEQ(0, 0, 16));
+        emit(LW(29, 'h3E1, 0));
+        emit(SW(2, 'h3E1, 0));
+        emit(LH(29, 'h3E1, 0));
+        emit(ADDI(29, 29, 1));        // x29 = 2
+        emit(JAL(0, 12));
+        emit(SW(2, 'h3E1, 0));
+        emit(LW(29, 'h3E1, 0));
+        emit(ADDI(29, 29, 1));        // x29 = 3
+        emit(SW(29, 'h3F8, 0));       // handler: whoever gets here too early has a smaller x29
+
+        // Test 53: the first instruction at a jump target uses the return address as rs1 of an ALU instruction (the
+        // other uses are in Test 30)
+        alu_link = (n_inst + 1) * 4;
+        emit(JAL(29, 8));
+        emit(NOP());                  // skipped
+        emit(SUB(29, 29, 1));
+        emit(SW(29, 'h3FC, 0));       // return address - 1
+
         // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
         // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
         // zeros in the program, which do nothing if they are executed.
@@ -1040,6 +1119,8 @@ module tb_cpu;
         uut.data_memory.mem['h11C/4] = 32'h120;
         uut.data_memory.mem['h600/4] = loaded_target;
         uut.data_memory.mem['h2DC/4] = 32'hDEAD_BEEF; // Test 47: must stay
+        uut.data_memory.mem['h3E0/4] = 32'hDEAD_BEEF; // Test 50: must stay
+        uut.data_memory.mem['h3E4/4] = 32'hDEAD_BEEF;
     endtask
 
     task automatic check_results();
@@ -1284,6 +1365,23 @@ module tb_cpu;
             check(32'(retire_cycle[mhartid_test + i] != 0), 1, "mhartid, only read: legal");
         // Test 49
         check_mem(32'h2F0, 32'h3, "illegal instructions on the wrong path");
+        // Test 50
+        for (int i = 0; i < N_MISALIGNED; i++) begin
+            check_mem('h380 + 4 * i, misaligned_addr(i), {"mtval: ", misaligned_name(i)});
+            check_mem('h3B0 + 4 * i, i < 7 ? 4 : 6, {"mcause: ", misaligned_name(i)});
+        end
+        check_mem(32'h3E0, 32'hDEAD_BEEF, "misaligned stores write nothing");
+        check_mem(32'h3E4, 32'hDEAD_BEEF, "misaligned stores write nothing, next word");
+        check_mem(32'h3E8, 32'h1, "misaligned loads write no rd, younger does nothing");
+        check(misaligned_reads, 0, "misaligned loads do not read memory");
+        // Test 51
+        check_mem(32'h3EC, older_inst * 4, "three exceptions: mepc of the oldest");
+        check_mem(32'h3F0, 32'h4, "three exceptions: mcause of the oldest");
+        check_mem(32'h3F4, 32'h3E2, "three exceptions: mtval of the oldest");
+        // Test 52
+        check_mem(32'h3F8, 32'h3, "misaligned accesses on the wrong path");
+        // Test 53
+        check_mem(32'h3FC, alu_link - 1, "sub on a return address");
         // Test 35
         check_mem(32'h16C, 32'h0, "branch target 2 KB away");
         check_mem(32'h170, 32'h0, "jal target 2 KB away");

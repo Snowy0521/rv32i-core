@@ -163,12 +163,29 @@ class branch_stream_base extends riscv_rand_instr_stream;
     instr_list.push_back(instr);
   endfunction
 
-  // Needs a valid mtvec and mepc if it can be executed
-  function void add_trap();
+  // A load or store whose address is not a multiple of its width, near the register of the last add_region_la
+  function void add_misaligned(riscv_reg_t base);
+    riscv_instr_name_t names[5] = '{LH, LHU, LW, SH, SW};
+    riscv_instr_name_t name = names[$urandom_range(0, 4)];
+    bit word = name inside {LW, SW};
+    riscv_instr instr = riscv_instr::get_instr(name);
+    string offset = $sformatf("%0s+%0d", rand_offset(word ? 2 : 1), word ? $urandom_range(1, 3) : 1);
+    if (name inside {SH, SW}) begin
+      `DV_CHECK_RANDOMIZE_WITH_FATAL(instr, rs1 == base;)
+    end else begin
+      `DV_CHECK_RANDOMIZE_WITH_FATAL(instr, rs1 == base; !(rd inside {cfg.reserved_regs, reserved_rd});)
+    end
+    push_mem(instr, offset);
+  endfunction
+
+  // Needs a valid mtvec and mepc if it can be executed. base: from add_region_la
+  function void add_trap(riscv_reg_t base);
     riscv_instr_name_t names[3] = '{ECALL, EBREAK, MRET};
-    int i = $urandom_range(0, 4);
-    if (i < 3) add_plain(names[i]);
-    else add_illegal(riscv_reg_t'($urandom_range(0, 31)));
+    case ($urandom_range(0, 9))
+      0, 1, 2, 3, 4: add_plain(names[$urandom_range(0, 2)]);
+      5, 6, 7: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
+      8, 9: add_misaligned(base);
+    endcase
   endfunction
 
   // <form> <random rd>, <csr>, <rs1>

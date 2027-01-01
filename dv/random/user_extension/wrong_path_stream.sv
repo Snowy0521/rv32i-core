@@ -10,9 +10,9 @@
 //           beq   r, r, target_1             or: jal, jalr. Half of the branches are always taken,
 //                                            the others are a random compare
 //           <3 instructions>                 each one a load, a store, a branch, JAL or JALR to target_2, a
-//                                            CSR instruction, ECALL, EBREAK, MRET or an illegal instruction (not behind
-//                                            a CSR instruction, which may change mtvec or mepc), or a random ALU
-//                                            instruction, LUI or AUIPC
+//                                            CSR instruction, ECALL, EBREAK, MRET, an illegal instruction or a
+//                                            misaligned load or store (not behind a CSR instruction, which may change
+//                                            mtvec or mepc), or a random ALU instruction, LUI or AUIPC
 //   target_1:
 //           <1-3 random instructions>
 //   target_2:
@@ -72,7 +72,7 @@ class wrong_path_stream extends branch_stream_base;
           add_rand_csr();
           trap_ok = 1'b0;
         end
-        7, 8: add_trap();
+        7, 8: add_trap(base);
       endcase
     end
 

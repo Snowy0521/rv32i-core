@@ -16,7 +16,7 @@ SUITES = ("tb_cpu", "arch_test", "random")
 
 # Bins that a suite does not have to hit: {suite: {bin or group: why}}. A bin listed here that is hit after all
 # is an error too, so that the list stays true. "group.*": the suite is not meant to fill this covergroup.
-LINK = "the first instruction at a jump target reads the return address only by chance; tb_cpu Test 30 does it"
+LINK = "the first instruction at a jump target reads the return address only by chance; tb_cpu Tests 30 and 53 do it"
 MISSES = {
     "tb_cpu": {
         "cg_depend.*": "all combinations are the job of the random programs, the directed tests check selected ones",
@@ -27,6 +27,8 @@ MISSES = {
         "cg_trap.csr_age.mtvec_2": "only directly in front of the exception, where a late write shows",
         "cg_trap.csr_age.mepc_2": "the same with MRET",
         "cg_illegal.behind_load.stall": "the job of the random programs",
+        "cg_misaligned_flushed.behind.trap": "the same",
+        "cg_misaligned_flushed.behind.mret": "the same",
     },
     "arch_test": {
         "cg_depend.*": "one instruction per test: the operands come from the same few code patterns",
@@ -34,6 +36,8 @@ MISSES = {
         "cg_csr.*": "no CSR instructions in the RV32I tests",
         "cg_trap.*": "no exceptions in the RV32I tests",
         "cg_illegal.*": "the same",
+        "cg_misaligned.*": "the same",
+        "cg_misaligned_flushed.*": "the same",
         "cg_control.control.branch_jump": "no jump directly behind a taken branch",
         "cg_control.control.stall": "no load is followed directly by an instruction that uses it",
         "cg_control.control.stall_branch": "the same",
@@ -43,6 +47,7 @@ MISSES = {
     },
     "random": {
         "cg_instruction.instruction.FENCE": "riscv-dv runs with +no_fence=1",
+        "cg_depend.rs1.op_x_link_3": LINK,
         "cg_depend.rs1.load_base_x_link_3": LINK,
         "cg_depend.rs1.store_base_x_link_3": LINK,
         "cg_depend.rs1.branch_x_link_3": LINK,

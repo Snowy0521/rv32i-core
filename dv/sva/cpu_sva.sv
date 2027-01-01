@@ -79,22 +79,22 @@ module cpu_sva (
 
     // The other half of a_stall_holds: was there a stall when one was needed? An instruction that reads the
     // result of the load or CSR instruction in front of it has to wait one cycle, so it cannot retire in the very next cycle.
-    // Looks only at what retires: neither `stall` nor the values, which can be right by chance.
+    // Looks only at what reaches WB: neither `stall` nor the values, which can be right by chance. Also at an instruction
+    // with an exception, which is not valid there: a store with the wrong base often has a misaligned address.
     a_load_use: assert property (@(posedge clk) disable iff (reset)
         wb_is_late && wb_rd != 5'd0 |=>
-        !(mem_wb_valid && (wb_rs1 == $past(wb_rd) || wb_rs2 == $past(wb_rd))))
+        !((mem_wb_valid || $past(trap_mem)) && (wb_rs1 == $past(wb_rd) || wb_rs2 == $past(wb_rd))))
         else $error("0x%h reads x%0d right behind the load or CSR read of it: no stall", mem_wb_instruction, $past(wb_rd));
 
     // The other direction of a_load_use: no stall that nobody needs. It only costs a cycle, so the results are
     // right and the comparison with Spike passes. An empty cycle in WB directly behind a load or CSR instruction can only be a
     // stall (a flush is at least one instruction further back) or an exception, which does not retire. Behind a stall
-    // the next one must read its rd. If that one has an exception it does not retire, and nothing is said: an illegal
-    // instruction may have waited for a field that only looks like a register.
-    // Written with ?: because Verilator 5.053 never reports a failure if the right side of |=> is an || at the top.
+    // the next one must read its rd, also if it has an exception and does not retire.
+    // Do not put an || at the top of the right side of |=>: Verilator 5.053 then never reports a failure.
     a_stall_needed: assert property (@(posedge clk) disable iff (reset)
         $past(wb_is_late) && !mem_wb_valid && !$past(trap_mem) |=>
-        mem_wb_valid ? $past(wb_rd, 2) != 5'd0 && (wb_rs1 == $past(wb_rd, 2) || wb_rs2 == $past(wb_rd, 2))
-                     : $past(trap_mem))
+        (mem_wb_valid || $past(trap_mem)) && $past(wb_rd, 2) != 5'd0 &&
+        (wb_rs1 == $past(wb_rd, 2) || wb_rs2 == $past(wb_rd, 2)))
         else $error("stall behind a load or CSR read of x%0d, but 0x%h does not read it", $past(wb_rd, 2), mem_wb_instruction);
 
     // A branch is decided in MEM, so the three instructions behind it (IF, ID, EX) are on the wrong path

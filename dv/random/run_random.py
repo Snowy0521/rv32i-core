@@ -94,9 +94,9 @@ STREAMS = [
     ("branch_then_jump_stream", 30),                # user_extension/
     ("redirect_then_mem_stream", 60),               # user_extension/
     ("loaded_value_stream", 40),                    # user_extension/
-    ("wrong_path_stream", 40),                      # user_extension/
+    ("wrong_path_stream", 60),                      # user_extension/
     ("csr_stream", 40),                             # user_extension/
-    ("trap_stream", 40),                            # user_extension/
+    ("trap_stream", 80),                            # user_extension/
 ]
 
 VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module", "riscv_instr_gen_tb_top",
@@ -105,10 +105,10 @@ VERILATE_FLAGS = ["--cc", "--exe", "--main", "--timing", "--vpi", "--top-module"
 
 # Situations that the programs must contain, counted in the Spike trace. lu-: a load and right behind it an
 # instruction that uses the result, by what it uses it for. csr-use: the same behind a CSR instruction. A total hid that
-# some uses never happened. trap: ECALL or EBREAK. They and the illegal instructions are not in the trace themselves.
+# some uses never happened. trap: ECALL or EBREAK. They and the next two are not in the trace themselves.
 SITUATIONS = ("lu-alu", "lu-ld-base", "lu-st-base", "lu-st-data", "lu-branch", "lu-jalr",
               "lu-csr", "csr-use", "br+jal", "br+jalr", "br+store", "br+load-use", "br+csr", "jump+store",
-              "trap", "illegal", "mret")
+              "trap", "illegal", "misaligned", "mret")
 
 
 class Result(NamedTuple):
@@ -250,6 +250,15 @@ def load_uses(rd, insn):
     return uses - {None}
 
 
+def exception_kind(insn):
+    """The entry in SITUATIONS for an instruction that had an exception."""
+    if insn in (ECALL, EBREAK):
+        return "trap"
+    opcode, funct3 = insn & 0x7F, insn >> 12 & 7
+    legal = opcode == 0x03 and funct3 in (1, 2, 5) or opcode == 0x23 and funct3 in (1, 2)
+    return "misaligned" if legal else "illegal"
+
+
 def count_situations(ref, image):
     """image: the program as a list of words. The instructions behind a taken branch or a jump never
     retire, so they are not in the trace and have to be read from there."""
@@ -272,7 +281,7 @@ def count_situations(ref, image):
         if r.insn == MRET:
             counts["mret"] += 1
         elif following.pc != r.pc + 4 and opcode not in (0x63, 0x6F, 0x67):
-            counts["trap" if image[(r.pc + 4 - MEM_BASE) // 4] in (ECALL, EBREAK) else "illegal"] += 1
+            counts[exception_kind(image[(r.pc + 4 - MEM_BASE) // 4])] += 1
         if opcode in (0x6F, 0x67):
             counts["jump+store"] += image[(r.pc + 4 - MEM_BASE) // 4] & 0x7F == 0x23
     return counts

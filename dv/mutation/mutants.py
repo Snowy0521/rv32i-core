@@ -52,6 +52,7 @@ KIND_REQUIRED_AFTER = 38  # m1..m38 predate the kind field; add kind when touchi
 
 NO_CSR = "no CSR instructions in the programs"
 NO_TRAP = "no exceptions in the programs"
+NO_MISALIGNED = "no misaligned loads and stores in the programs"
 NO_ILLEGAL = "no illegal instructions in the programs"
 CSR_FILE = "rtl/csr_file.v"
 CPU = "rtl/cpu.v"
@@ -1084,5 +1085,93 @@ MUTANTS = [
         expect="killed", killer="[FAIL] csr writes without a retiring instruction", kind="pipeline",
         misses={"arch": NO_ILLEGAL, "random": "the comparison with Spike sees only what retires; the assertion finds it"},
         sva="a_csr_write_retires",
+    ),
+    dict(
+        id="m121_half_not_checked",
+        desc="misaligned: LH, LHU and SH are not checked",
+        edits=[(CPU, "2'b01:   misaligned = alu_result[0]; ",
+                "2'b01:   misaligned = 1'b0; ")],
+        expect="killed", killer="[FAIL] mem[0x380] mtval: lh, address + 1", kind="stuck",
+        misses={"arch": NO_MISALIGNED},
+    ),
+    dict(
+        id="m122_word_bit_0",
+        desc="misaligned: LW and SW look only at bit 0, as LH does",
+        edits=[(CPU, "misaligned = alu_result[1:0] != 2'b00;",
+                'misaligned = alu_result[0];')],
+        expect="killed", killer="[FAIL] mem[0x394] mtval: lw, address + 2", kind="boundary",
+        misses={"arch": NO_MISALIGNED},
+    ),
+    dict(
+        id="m123_byte_checked",
+        desc="LB, LBU and SB at an odd address have an exception",
+        edits=[(CPU, "default: misaligned = 1'b0; ",
+                'default: misaligned = alu_result[0]; ')],
+        expect="killed", killer="[FAIL] PC went backwards", kind="decode",
+    ),
+    dict(
+        id="m124_store_not_checked",
+        desc="misaligned stores are not checked",
+        edits=[(CPU, '(id_ex_mem_read_enable || id_ex_mem_write_enable) && misaligned;',
+                'id_ex_mem_read_enable && misaligned;')],
+        expect="killed", killer="[FAIL] mem[0x39c] mtval: sh, address + 1", kind="decode",
+        misses={"arch": NO_MISALIGNED},
+    ),
+    dict(
+        id="m125_cause_4_6",
+        desc="misaligned: mcause of loads and stores swapped",
+        edits=[(CPU, "id_ex_mem_write_enable ? 4'd6 : 4'd4",
+                "id_ex_mem_write_enable ? 4'd4 : 4'd6")],
+        expect="killed", killer="[FAIL] mem[0x3b0] mcause: lh, address + 1", kind="decode",
+        misses={"arch": NO_MISALIGNED},
+    ),
+    dict(
+        id="m126_misaligned_mtval",
+        desc="misaligned: mtval is the address of the instruction, not of the access",
+        edits=[(CPU, 'trap_value = ex_mem_alu_result;',
+                'trap_value = ex_mem_pc;')],
+        expect="killed", killer="[FAIL] mem[0x380] mtval: lh, address + 1", kind="operand",
+        misses={"arch": NO_MISALIGNED},
+    ),
+    dict(
+        id="m127_misaligned_store_writes",
+        desc="a misaligned store writes memory before its exception",
+        edits=[(CPU, 'id_ex_mem_write_enable && !misaligned_ex;',
+                'id_ex_mem_write_enable;')],
+        expect="killed", killer="[FAIL] mem[0x3e0] misaligned stores write nothing", kind="pipeline",
+        misses={"arch": NO_MISALIGNED},
+        sva="a_store_retires",
+    ),
+    dict(
+        id="m128_misaligned_load_reads",
+        desc="a misaligned load reads memory. Nothing uses the value, but at a device a read can have an effect",
+        edits=[(CPU, 'id_ex_mem_read_enable && !misaligned_ex;',
+                'id_ex_mem_read_enable;')],
+        expect="killed", killer="[FAIL] misaligned loads do not read memory", kind="pipeline",
+        misses={"arch": NO_MISALIGNED, "random": "the value is not used, and the memory of the testbench has no side effects"},
+    ),
+    dict(
+        id="m129_exception_writes_rd",
+        desc="an instruction with an exception writes rd. Only a misaligned load can show it, the others have no rd",
+        edits=[(CPU, '.we(mem_wb_valid && mem_wb_reg_write_enable)',
+                '.we(mem_wb_reg_write_enable)')],
+        expect="killed", killer="[FAIL] mem[0x3e8] misaligned loads write no rd, younger does nothing", kind="pipeline",
+        misses={"arch": NO_MISALIGNED},
+    ),
+    dict(
+        id="m130_younger_cause",
+        desc="two exceptions: mcause is that of the younger instruction in EX, which was found first",
+        edits=[(CPU, '.trap_cause(ex_mem_cause),',
+                '.trap_cause(id_ex_exception ? id_ex_cause : ex_mem_cause),')],
+        expect="killed", killer="[FAIL] mem[0x3f0] three exceptions: mcause of the oldest", kind="priority",
+        misses={"arch": NO_TRAP},
+    ),
+    dict(
+        id="m131_misaligned_in_ex",
+        desc="a misaligned load or store takes effect in EX, also on the wrong path",
+        edits=[(CPU, 'assign trap_mem = ex_mem_valid && ex_mem_exception;',
+                'assign trap_mem = (ex_mem_valid && ex_mem_exception) || misaligned_ex;')],
+        expect="killed", killer="[FAIL] mem[0x3f8] misaligned accesses on the wrong path", kind="pipeline",
+        misses={"arch": NO_MISALIGNED},
     ),
 ]

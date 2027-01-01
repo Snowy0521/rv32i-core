@@ -500,6 +500,23 @@ module cpu #(
         .zero(alu_zero)
     );
 
+    // Loads and stores: the address must be a multiple of the width. Known here, in EX, at the earliest. An illegal
+    // instruction has no memory enable, so an instruction never has two exceptions.
+    logic       misaligned;    // for this width
+    logic       misaligned_ex; // there is a load or store with such an address in EX
+    logic       exception_ex;
+    logic [3:0] cause_ex;
+    always_comb begin
+        case (id_ex_funct3[1:0])
+            2'b01:   misaligned = alu_result[0];            // LH, LHU, SH
+            2'b10:   misaligned = alu_result[1:0] != 2'b00; // LW, SW
+            default: misaligned = 1'b0;                     // LB, LBU, SB
+        endcase
+    end
+    assign misaligned_ex = (id_ex_mem_read_enable || id_ex_mem_write_enable) && misaligned;
+    assign exception_ex  = id_ex_exception || misaligned_ex;
+    assign cause_ex      = !misaligned_ex ? id_ex_cause : id_ex_mem_write_enable ? 4'd6 : 4'd4;
+
     // EX/MEM Pipeline Register Update
     always_ff @(posedge clk) begin
         if (reset) begin
@@ -544,11 +561,11 @@ module cpu #(
             ex_mem_branch <= id_ex_branch;
             ex_mem_is_csr <= id_ex_is_csr;
             ex_mem_is_mret <= id_ex_is_mret;
-            ex_mem_exception <= id_ex_exception;
-            ex_mem_cause <= id_ex_cause;
+            ex_mem_exception <= exception_ex;
+            ex_mem_cause <= cause_ex;
             ex_mem_pc <= id_ex_pc;
-            ex_mem_mem_read_enable <= id_ex_mem_read_enable;
-            ex_mem_mem_write_enable <= id_ex_mem_write_enable;
+            ex_mem_mem_read_enable <= id_ex_mem_read_enable && !misaligned_ex;
+            ex_mem_mem_write_enable <= id_ex_mem_write_enable && !misaligned_ex;
             ex_mem_mem_to_reg <= id_ex_mem_to_reg;
             ex_mem_opcode <= id_ex_opcode;
             ex_mem_reg_write_enable <= id_ex_reg_write_enable;
@@ -610,7 +627,7 @@ module cpu #(
 
     // Store: funct3[1:0] gives the width (00 byte, 01 half, 10 word).
     // Copy the low byte/halfword onto every lane, then enable only the
-    // addressed lane(s). Misaligned accesses are not supported.
+    // addressed lane(s). A misaligned access has an exception and does not get here.
     always_comb begin
         case (ex_mem_funct3[1:0])
             2'b00: begin // SB
@@ -688,6 +705,7 @@ module cpu #(
         case (ex_mem_cause)
             4'd2:    trap_value = ex_mem_instruction; // illegal instruction: its encoding
             4'd3:    trap_value = ex_mem_pc;          // EBREAK: its address
+            4'd4, 4'd6: trap_value = ex_mem_alu_result; // misaligned load, store: the address of the access
             default: trap_value = 32'b0;              // ECALL
         endcase
     end

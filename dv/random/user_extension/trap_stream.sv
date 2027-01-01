@@ -7,7 +7,8 @@
 //           <0-2 random instructions>        0: the exception must see the new mtvec
 //           ecall                            or: ebreak, an illegal instruction, or a load and an illegal
 //                                            instruction with the loaded register in its rs1 field, or a
-//                                            write to mhartid, often with a register that holds 0
+//                                            write to mhartid, often with a register that holds 0, or a
+//                                            misaligned load or store, often with another exception behind it
 //           <3 instructions>                 anything, see add_wrong_path; sometimes a load-use pair first
 //   handler:
 //           <1-3 random instructions>
@@ -47,10 +48,11 @@ class trap_stream extends branch_stream_base;
     h = add_la(handler);
     add_csr_reg(CSRRW, MTVEC, h);
     add_random($urandom_range(0, 2));
-    case ($urandom_range(0, 6))
+    case ($urandom_range(0, 9))
       0: add_plain(ECALL);
       1: add_plain(EBREAK);
-      2, 3: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
+      2: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
+      3: add_illegal(base);  // a store that is executed after all writes inside the memory
       4: add_illegal(add_rand_load(base));
       5, 6: begin
         andi = riscv_instr::get_instr(ANDI);
@@ -58,6 +60,14 @@ class trap_stream extends branch_stream_base;
         andi.imm_str = $urandom_range(0, 3) == 0 ? "-1" : "0";
         instr_list.push_back(andi);
         add_illegal(andi.rd, .mhartid(1));
+      end
+      7, 8, 9: begin
+        add_misaligned(base);
+        case ($urandom_range(0, 3))  // found in ID, in the same cycle as the older one in EX
+          0: add_plain($urandom_range(0, 1) ? ECALL : EBREAK);
+          1: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
+          default: ;
+        endcase
       end
     endcase
     add_behind(base, return_to);
@@ -96,7 +106,7 @@ class trap_stream extends branch_stream_base;
       4: add_jalr(base, 0);
       5: add_random(1);
       6: add_rand_csr();
-      7: add_trap();
+      7: add_trap(base);
     endcase
   endfunction
 

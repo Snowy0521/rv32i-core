@@ -95,7 +95,7 @@ Machine mode only, no interrupts. Two design decisions are behind these rows:
 - **An exception takes effect in MEM.** Earlier, a branch in front of it may not be decided yet. Later, a store behind it has already written memory. The stage that finds the problem only marks the instruction; the mark is dropped if the instruction is flushed.
 - **CSRs are read and written in MEM**, one instruction at a time, so CSR instructions need no forwarding between them.
 
-The CSR instructions, ECALL, EBREAK, MRET and the illegal instruction exception are in the core, misaligned addresses are not. In a planned row the columns say how it will be checked, which situations the coverage has to show, and which mistakes to inject.
+The CSR instructions, ECALL, EBREAK, MRET and the exceptions for illegal instructions and misaligned loads and stores are in the core, the one for misaligned jump and branch targets is not. In a planned row the columns say how it will be checked, which situations the coverage has to show, and which mistakes to inject.
 
 | ID | Feature | Checked by | Coverage | Mutants | Status |
 |---|---|---|---|---|---|
@@ -105,12 +105,12 @@ The CSR instructions, ECALL, EBREAK, MRET and the illegal instruction exception 
 | CSR-4 | A CSR that does not exist, or a write to the read-only `mhartid`, is an illegal instruction. Reading `mhartid` is not. CSRRS and CSRRC write if rs1 is not x0, even if it holds 0 | Tests 47, 48; Spike | `cg_illegal`: `no_csr`, `read_only`, `zero_in_register` | m111, m112, m113, m114, m115, m120 | Closed |
 | CSR-5 | A CSR instruction or MRET directly behind a write to the same CSR gets the new value, without a stall | Tests 39, 41, 42, counting cycles; Spike | `cg_csr`: `behind_write`; `cg_trap`: `csr_age` | m81 | Closed |
 | CSR-6 | rd of a CSR instruction used by the next instruction: one stall, as behind a load | Test 39, counting cycles; also rs1 of a CSR instruction behind a load. `a_load_use`, `a_stall_needed`; Spike | `cg_depend`: reader `csr`; writers `csr_stall`, `csr_2`, `csr_3` | m79, m85 | Closed |
-| TRAP-1 | An exception goes to `mtvec` and sets `mepc` (address of the instruction itself), `mcause` and `mtval`, see the table below | ECALL, EBREAK: Tests 42, 43; illegal instruction: Test 47; Spike. The rest: directed; Spike | `cg_trap`: `what`; the other three causes: none yet | m88, m89, m90, m116, m117; causes 4 and 6 swapped | Planned. ECALL, EBREAK, illegal instruction: Closed |
+| TRAP-1 | An exception goes to `mtvec` and sets `mepc` (address of the instruction itself), `mcause` and `mtval`, see the table below | ECALL, EBREAK: Tests 42, 43; illegal instruction: Test 47; misaligned load, store: Test 50, every width and position; Spike. Misaligned target: directed; Spike | `cg_trap`: `what`; `cg_misaligned`: `access`; misaligned target: none yet | m88, m89, m90, m116, m117, m121, m122, m123, m124, m125, m126 | Planned. All but the misaligned target: Closed |
 | ILL-1 | Every encoding outside RV32I, Zicsr and MRET is an illegal instruction: unknown opcode, funct3, funct7, other SYSTEM encodings, 16-bit instructions. It does not write rd, memory or a CSR and does not jump | Test 47: 30 encodings; `is_supported` in [`tb_firmware.v`](../dv/tb/tb_firmware.v): none may retire; `a_store_retires`, `a_csr_write_retires`, `a_redirect_cost`; Spike, except for FENCE.I, which Spike executes, and WFI, which stops it | `cg_illegal`: `reason` | m101 to m110, m118, m119 | Closed |
 | TRAP-2 | An exception moves MIE to MPIE and clears MIE. MRET moves it back and goes to `mepc` | Test 42 with MIE 1, Test 43 with MIE 0; Spike | `cg_trap`: `what_x_enable` | m91, m92 | Closed |
-| TRAP-3 | Precise: everything older completes. The instruction itself and everything younger changes no register, memory or CSR | Tests 42, 43; `a_trap_flushes`, `a_mret_flushes`; Spike and final memory. Misaligned loads and stores: directed; assertion | `cg_flush`: `trap_1`, `trap_2`, `trap_3` | m93, m94, m95, m96; a misaligned load writes rd; a misaligned store writes memory | Planned. ECALL, EBREAK, MRET, illegal instruction: Closed |
-| TRAP-4 | On the wrong path of a branch or jump, an illegal instruction, ECALL, MRET or CSR write has no effect | Tests 40, 46, 49; `a_csr_write_retires`; Spike | `cg_flush`: `csr`, `trap`, `illegal_insn` | m80, m99, m100 | Closed |
-| TRAP-5 | Two instructions with an exception: the older one is reported, even if the younger one is found first (misaligned LW, then an illegal instruction) | directed; Spike | younger one in EX, ID | the exception found first wins | Planned |
+| TRAP-3 | Precise: everything older completes. The instruction itself and everything younger changes no register, memory or CSR | Tests 42, 43, 47, 50; `a_trap_flushes`, `a_mret_flushes`, `a_store_retires`; Spike and final memory | `cg_flush`: `trap_1`, `trap_2`, `trap_3` | m93, m94, m95, m96, m127, m128, m129 | Closed |
+| TRAP-4 | On the wrong path of a branch or jump, an illegal instruction, misaligned load or store, ECALL, MRET or CSR write has no effect | Tests 40, 46, 49, 52; `a_csr_write_retires`; Spike | `cg_flush`: `csr`, `trap`, `illegal_insn`; `cg_misaligned_flushed` | m80, m99, m100, m131 | Closed |
+| TRAP-5 | Two instructions with an exception: the older one is reported, even if the younger one is found first (misaligned LW, then an illegal instruction) | Test 51; Spike | `cg_misaligned`: `younger_in_ex`, `younger_in_id` | m130 | Closed |
 | TRAP-6 | Exception or MRET in MEM together with a jump in EX, or with a stall: MEM wins | Tests 44, 45; Spike | `cg_trap`: `what_x_against` | m97, m98 | Closed |
 | TRAP-7 | A branch to a misaligned target traps only if it is taken. A jump that traps does not write rd | directed; Spike | taken and not taken | traps although not taken | Planned |
 | PERF-3 | MRET loses 3 cycles like a taken branch. An exception leaves 4 empty: its own, because it does not retire, and 3 behind it | Tests 42, 43, counting cycles; `a_redirect_cost`, `a_bubble_reason` | in TRAP-1 and TRAP-2 | m64 | Closed |
@@ -133,7 +133,7 @@ The ISA leaves some of this open, for example `mtval` may be 0. These are the va
 | RST-1 | After reset the core starts at `RESET_PC` with an empty pipeline | All tests; Spike: the first PC is compared. `tb_cpu` leaves `RESET_PC` at its default 0, so only the Spike runs (0x80000000) show that the parameter is used | every run starts with a reset | m66, m67 | Closed |
 | RST-2 | Reset while a program runs | nothing | none | none | Open: no test |
 | RST-3 | Reset does not clear the registers. The ISA leaves their value open, a program has to write them first | nothing | none | none | Not supported |
-| LIM-2 | Misaligned loads, stores and jump targets | nothing | none | none | Not supported, will be TRAP-1 |
+| LIM-2 | Misaligned jump and branch targets | nothing | none | none | Not supported, will be TRAP-1 |
 | LIM-3 | Interrupts, WFI, all CSRs that are not in CSR-3 (the privileged specification requires some, such as `misa`, `mie`, `mip`, `mcycle`), vectored `mtvec`, S and U mode | ILL-1, CSR-4: illegal instructions. Vectored `mtvec`: nothing | none | none | Not supported |
 | LIM-4 | A program must not run or access data outside the memory, where addresses would wrap around | `in_mem` in [`tb_firmware.v`](../dv/tb/tb_firmware.v) | none | none | Open: no automatic test that the check fires |
 | LIM-5 | A program that changes its own code, FENCE.I. Instructions and data are separate memories, a store never reaches the instructions | ILL-1: FENCE.I is an illegal instruction | none | none | Not supported |
@@ -142,4 +142,4 @@ The ISA leaves some of this open, for example `mtval` may be 0. These are the va
 
 1. Bins for LS-1 and LS-2 (instruction, byte position, sign), LS-3 (sign of the offset), ALU-1 and ALU-2 (operand values), JMP-1 (direction, distance), JMP-3 (rd = rs1), and REG-1.
 2. RST-2 and LIM-4.
-3. Misaligned addresses.
+3. Misaligned jump and branch targets.

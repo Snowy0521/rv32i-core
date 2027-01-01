@@ -12,7 +12,8 @@ module cpu_cov (
     input logic trap_mem,             // the instruction in MEM has an exception
     input logic mret_mem,             // there is an MRET in MEM
     input logic [31:0] ex_mem_instruction,
-    input logic [31:0] ex_mem_alu_result, // for an illegal CSR instruction: rs1
+    input logic [31:0] ex_mem_alu_result, // load, store: the address; illegal CSR instruction: rs1
+    input logic [31:0] alu_result,        // the same in EX
     input logic [31:0] id_ex_instruction,
     input logic [31:0] if_id_instruction,
     input logic id_ex_valid,          // there is an instruction in EX, not a bubble
@@ -449,13 +450,20 @@ module cpu_cov (
                         : past_csr_write[1] && past_csr[1] == target_csr ? 2'd2 : 2'd0;
 
     reason_t reason;
-    logic [1:0] trap_what;
+    logic [2:0] trap_what;
     assign reason = why_illegal(ex_mem_instruction);
-    assign trap_what = reason != LEGAL ? 2'd3 : mret_mem ? 2'd2 : ex_mem_instruction[20] ? 2'd1 : 2'd0;
+    always_comb begin
+        if (reason != LEGAL)                         trap_what = 3'd3;
+        else if (ex_mem_instruction[6:0] == LOAD)    trap_what = 3'd4;
+        else if (ex_mem_instruction[6:0] == STORE)   trap_what = 3'd5;
+        else if (mret_mem)                           trap_what = 3'd2;
+        else trap_what = ex_mem_instruction[20] ? 3'd1 : 3'd0;
+    end
 
     covergroup cg_trap;
         what: coverpoint trap_what {
-            bins ecall = {2'd0}; bins ebreak = {2'd1}; bins mret = {2'd2}; bins illegal_insn = {2'd3};
+            bins ecall = {3'd0}; bins ebreak = {3'd1}; bins mret = {3'd2}; bins illegal_insn = {3'd3};
+            bins misaligned_load = {3'd4}; bins misaligned_store = {3'd5};
         }
         // What the younger instruction in EX wants. MEM must win
         against: coverpoint {stall, jump_taken_ex} {
@@ -501,6 +509,36 @@ module cpu_cov (
         behind_load: coverpoint !mem_wb_valid && past_valid[1] && past_opcode[1] == LOAD { bins stall = {1'b1}; }
     endgroup
 
+    // Misaligned loads and stores, when their exception takes effect in MEM
+    function automatic logic is_misaligned(logic [31:0] insn, logic [1:0] addr);
+        if (why_illegal(insn) != LEGAL || !(insn[6:0] inside {LOAD, STORE})) return 1'b0;
+        return insn[13:12] == 2'd1 ? addr[0] : insn[13:12] == 2'd2 ? addr != 2'd0 : 1'b0;
+    endfunction
+    function automatic logic exception_in_id(logic [31:0] insn); // found in ID: illegal, ECALL, EBREAK
+        return why_illegal(insn) != LEGAL || insn inside {32'h0000_0073, 32'h0010_0073};
+    endfunction
+
+    covergroup cg_misaligned;
+        // {store, funct3, address[1:0]}
+        access: coverpoint {ex_mem_instruction[5], ex_mem_f3, ex_mem_alu_result[1:0]} {
+            bins lh_1  = {6'b0_001_01}; bins lh_3  = {6'b0_001_11};
+            bins lhu_1 = {6'b0_101_01}; bins lhu_3 = {6'b0_101_11};
+            bins lw_1  = {6'b0_010_01}; bins lw_2  = {6'b0_010_10}; bins lw_3 = {6'b0_010_11};
+            bins sh_1  = {6'b1_001_01}; bins sh_3  = {6'b1_001_11};
+            bins sw_1  = {6'b1_010_01}; bins sw_2  = {6'b1_010_10}; bins sw_3 = {6'b1_010_11};
+        }
+        // A younger instruction has an exception too. It was found in ID, so not later than this one. The older one counts
+        younger_in_ex: coverpoint id_ex_valid && exception_in_id(id_ex_instruction) { bins hit = {1'b1}; }
+        younger_in_id: coverpoint if_id_valid && exception_in_id(if_id_instruction) { bins hit = {1'b1}; }
+    endgroup
+
+    // In EX and already found to be misaligned, but on the wrong path of the branch, exception or MRET in MEM
+    covergroup cg_misaligned_flushed;
+        behind: coverpoint {branch_condition_met, trap_mem, mret_mem} {
+            bins branch = {3'b100}; bins trap = {3'b010}; bins mret = {3'b001};
+        }
+    endgroup
+
     cg_control control_cov = new;
     cg_forward forward_cov = new;
     cg_branch  branch_cov  = new;
@@ -513,6 +551,8 @@ module cpu_cov (
     cg_csr     csr_cov     = new;
     cg_trap    trap_cov    = new;
     cg_illegal illegal_cov = new;
+    cg_misaligned misaligned_cov = new;
+    cg_misaligned_flushed misaligned_flushed_cov = new;
     cg_flush   flush_cov   = new;
 
     task automatic sample_flush(input position_t position, input logic [6:0] op);
@@ -541,9 +581,12 @@ module cpu_cov (
                 no_stall_cov.sample();
                 if (wb_opcode == SYSTEM && wb_funct3 != 3'b000) csr_cov.sample();
             end
+            if ((branch_condition_met || trap_mem || mret_mem) && id_ex_valid && is_misaligned(id_ex_instruction, alu_result[1:0]))
+                misaligned_flushed_cov.sample();
             if (trap_mem || mret_mem) begin
                 trap_cov.sample();
                 if (trap_mem && reason != LEGAL) illegal_cov.sample();
+                if (trap_mem && is_misaligned(ex_mem_instruction, ex_mem_alu_result[1:0])) misaligned_cov.sample();
                 if (id_ex_valid) sample_flush(TRAP_1, kind(id_ex_instruction));
                 if (if_id_valid) sample_flush(TRAP_2, kind(if_id_instruction));
                 sample_flush(TRAP_3, kind(instruction));
