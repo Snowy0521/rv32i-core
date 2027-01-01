@@ -735,6 +735,7 @@ MUTANTS = [
                 'assign csr_we = ')],
         expect="killed", killer="[FAIL] mem[0x1f0] csr write behind taken branch", kind="pipeline",
         misses={"arch": NO_CSR},
+        sva="a_csr_write_retires",
     ),
     dict(
         id="m81_csr_write_late",

@@ -27,6 +27,9 @@ module cpu_sva (
     input logic        mem_wb_mem_write_enable, // it is a store
     input logic [31:0] mem_wb_instruction,
 
+    input logic        csr_we,                  // the instruction in MEM writes a CSR
+    input logic [31:0] ex_mem_instruction,
+
     // Operands in EX, after forwarding
     input logic [31:0] alu_a_fwd,               // rs1
     input logic [31:0] alu_b_fwd,               // rs2
@@ -56,6 +59,12 @@ module cpu_sva (
     a_store_retires: assert property (@(posedge clk) disable iff (reset)
         dmem_write |=> mem_wb_valid && mem_wb_mem_write_enable)
         else $error("memory write to 0x%h, but no store retires", $past(dmem_addr));
+
+    // The same for CSRs: whatever writes one in MEM must be a CSR instruction that retires in the next cycle.
+    // Without it a wrong-path write is only found when the program reads that CSR later.
+    a_csr_write_retires: assert property (@(posedge clk) disable iff (reset)
+        csr_we |=> mem_wb_valid && wb_is_csr)
+        else $error("write to CSR 0x%h, but no CSR instruction retires", $past(ex_mem_instruction[31:20]));
 
     // The instruction in ID waits for the load or CSR instruction in EX, so IF and ID must not move, or an instruction is
     // lost. EX gets a bubble, or the waiting instruction is in ID and EX and executes twice.

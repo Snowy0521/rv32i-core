@@ -108,7 +108,7 @@ The CSR instructions are in the core, the exceptions are not. In a planned row t
 | TRAP-1 | An exception goes to `mtvec` and sets `mepc` (address of the instruction itself), `mcause` and `mtval`, see the table below | directed; Spike | each of the six causes | `mepc` is PC + 4; causes 4 and 6 swapped; `mtval` not written | Planned |
 | TRAP-2 | An exception moves MIE to MPIE and clears MIE. MRET moves it back and goes to `mepc` | directed with MIE 0 and 1; Spike | MIE 0 and 1 at entry | MRET leaves MIE at 0 | Planned |
 | TRAP-3 | Precise: everything older completes. The instruction itself and everything younger changes no register, memory or CSR | directed; assertion; Spike and final memory | cause x what is in EX, ID, IF, as in `cg_flush` | a misaligned load writes rd; a misaligned store or a store behind the exception writes memory | Planned |
-| TRAP-4 | On the wrong path of a branch or jump, an illegal instruction, ECALL, MRET or CSR write has no effect | CSR write: Test 40; Spike. The rest: directed; assertion; Spike | `cg_flush`: `csr`; the other kinds: none yet | m80 (CSR write); an illegal instruction traps in ID | Planned. CSR write: no assertion yet |
+| TRAP-4 | On the wrong path of a branch or jump, an illegal instruction, ECALL, MRET or CSR write has no effect | CSR write: Test 40; `a_csr_write_retires`; Spike. The rest: directed; assertion; Spike | `cg_flush`: `csr`; the other kinds: none yet | m80 (CSR write); an illegal instruction traps in ID | Planned. CSR write: Closed |
 | TRAP-5 | Two instructions with an exception: the older one is reported, even if the younger one is found first (misaligned LW, then an illegal instruction) | directed; Spike | younger one in EX, ID | the exception found first wins | Planned |
 | TRAP-6 | Exception or MRET in MEM together with a jump in EX, or with a stall: MEM wins | directed; Spike | exception, MRET x jump, stall | the jump wins; the stall wins | Planned |
 | TRAP-7 | A branch to a misaligned target traps only if it is taken. A jump that traps does not write rd | directed; Spike | taken and not taken | traps although not taken | Planned |
@@ -144,4 +144,4 @@ Existing checks that have to change with the exceptions: `a_bubble_reason`, and 
 
 1. Bins for LS-1 and LS-2 (instruction, byte position, sign), LS-3 (sign of the offset), ALU-1 and ALU-2 (operand values), JMP-1 (direction, distance), JMP-3 (rd = rs1), and REG-1.
 2. RST-2, LIM-1 and LIM-4.
-3. An assertion for CSR writes on the wrong path. Then the exceptions, with CSR-4.
+3. The exceptions, with CSR-4.
