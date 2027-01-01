@@ -15,12 +15,12 @@ class illegal_word extends riscv_instr;
   endfunction
 
   // The kinds take turns, from a random one on: with a random kind, 8 programs left some out
-  localparam int KINDS = 23, MHARTID_WRITE = 19;
+  localparam int KINDS = 23, ANY = -1, STORE = 10, MHARTID_WRITE = 19;
   static int next_kind = -1;
 
   // a: number in the rs1 field, if the instruction that it looks like has one
-  // mhartid: 1 for a write to mhartid, 0 for any illegal instruction
-  function void pick(bit [4:0] a, bit mhartid = 0);
+  // kind: STORE, MHARTID_WRITE, or ANY for the next one
+  function void pick(bit [4:0] a, int kind = ANY);
     bit [31:0] r = $urandom();
     bit [4:0] rd = r[4:0], rs2 = r[9:5];
     bit [2:0] f3 = r[12:10];
@@ -29,8 +29,11 @@ class illegal_word extends riscv_instr;
     bit [6:0] opcodes[10] = '{7'h07, 7'h0B, 7'h1B, 7'h27, 7'h2B, 7'h2F, 7'h3B, 7'h43, 7'h53, 7'h7B};
     bit [2:0] csr_forms[6] = '{1, 2, 3, 5, 6, 7};
     if (next_kind < 0) next_kind = $urandom_range(0, KINDS - 1);
-    if (!mhartid) next_kind = (next_kind + 1) % KINDS;
-    case (mhartid ? MHARTID_WRITE : next_kind)
+    if (kind == ANY) begin
+      next_kind = (next_kind + 1) % KINDS;
+      kind = next_kind;
+    end
+    case (kind)
       0: word = {$urandom(), opcodes[$urandom_range(0, 9)]};           // float, atomic, RV64, custom
       1: word = {r[31:20], a, 3'd0, rd, 5'b00100, 2'($urandom_range(0, 2))};  // ADDI, but the last two bits say 16-bit instruction
       2: word = {7'h01, rs2, a, f3, rd, 7'h33};                        // MUL, DIV
@@ -41,7 +44,7 @@ class illegal_word extends riscv_instr;
       7: word = {r[31:20], a, 3'd3, rd, 7'h03};                        // LD
       8: word = {r[31:20], a, 3'd6, rd, 7'h03};                        // LWU
       9: word = {r[31:20], a, 3'd7, rd, 7'h03};
-      10: word = {f7, rs2, a, 3'($urandom_range(3, 7)), rd, 7'h23};    // store
+      STORE: word = {f7, rs2, a, 3'($urandom_range(3, 7)), rd, 7'h23};
       11: word = {f7, rs2, a, r[10] ? 3'd2 : 3'd3, rd, 7'h63};         // branch
       12: word = {r[31:20], a, 3'($urandom_range(1, 7)), rd, 7'h67};   // JALR
       13: word = {r[31:20], a, 3'($urandom_range(2, 7)), rd, 7'h0F};   // FENCE

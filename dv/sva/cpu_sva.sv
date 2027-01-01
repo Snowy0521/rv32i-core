@@ -90,7 +90,8 @@ module cpu_sva (
     // right and the comparison with Spike passes. An empty cycle in WB directly behind a load or CSR instruction can only be a
     // stall (a flush is at least one instruction further back) or an exception, which does not retire. Behind a stall
     // the next one must read its rd, also if it has an exception and does not retire.
-    // Do not put an || at the top of the right side of |=>: Verilator 5.053 then never reports a failure.
+    // Do not put an || at the top of the right side of |=>, not even in parentheses: Verilator 5.053 then never reports a
+    // failure. !(!b && !c) works, and so does |->.
     a_stall_needed: assert property (@(posedge clk) disable iff (reset)
         $past(wb_is_late) && !mem_wb_valid && !$past(trap_mem) |=>
         (mem_wb_valid || $past(trap_mem)) && $past(wb_rd, 2) != 5'd0 &&

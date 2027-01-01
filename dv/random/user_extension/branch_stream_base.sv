@@ -157,9 +157,9 @@ class branch_stream_base extends riscv_rand_instr_stream;
   endfunction
 
   // a: the register in the rs1 field
-  function void add_illegal(riscv_reg_t a, bit mhartid = 0);
+  function void add_illegal(riscv_reg_t a, int kind = illegal_word::ANY);
     illegal_word instr = illegal_word::type_id::create("illegal_word");
-    instr.pick(a, mhartid);
+    instr.pick(a, kind);
     instr_list.push_back(instr);
   endfunction
 

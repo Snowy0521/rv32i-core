@@ -5,6 +5,7 @@
 //           la    h, handler
 //           csrrw r, mtvec, h
 //           <0-2 random instructions>        0: the exception must see the new mtvec
+//           csrrw x0, mstatus, r             sometimes, any form: the exception must save the new MIE
 //           ecall                            or: ebreak, an illegal instruction, or a load and an illegal
 //                                            instruction with the loaded register in its rs1 field, or a
 //                                            write to mhartid, often with a register that holds 0, or a
@@ -16,6 +17,7 @@
 //           la    p, return
 //           csrrw r, mepc, p
 //           <0-2 random instructions>
+//           csrrw x0, mstatus, r             sometimes: mret must use the new MPIE
 //           mret
 //           <3 instructions>                 as above
 //   return:
@@ -48,18 +50,19 @@ class trap_stream extends branch_stream_base;
     h = add_la(handler);
     add_csr_reg(CSRRW, MTVEC, h);
     add_random($urandom_range(0, 2));
+    if ($urandom_range(0, 2) == 0) add_csr_reg(rand_csr_form(), MSTATUS, riscv_reg_t'($urandom_range(0, 31)));
     case ($urandom_range(0, 9))
       0: add_plain(ECALL);
       1: add_plain(EBREAK);
       2: add_illegal(riscv_reg_t'($urandom_range(0, 31)));
-      3: add_illegal(base);  // a store that is executed after all writes inside the memory
+      3: add_illegal(base, $urandom_range(0, 1) ? illegal_word::STORE : illegal_word::ANY);  // if executed after all, it writes
       4: add_illegal(add_rand_load(base));
       5, 6: begin
         andi = riscv_instr::get_instr(ANDI);
         `DV_CHECK_RANDOMIZE_WITH_FATAL(andi, !(rd inside {cfg.reserved_regs, reserved_rd, ZERO});)
         andi.imm_str = $urandom_range(0, 3) == 0 ? "-1" : "0";
         instr_list.push_back(andi);
-        add_illegal(andi.rd, .mhartid(1));
+        add_illegal(andi.rd, illegal_word::MHARTID_WRITE);
       end
       7, 8, 9: begin
         add_misaligned(base);
@@ -78,6 +81,7 @@ class trap_stream extends branch_stream_base;
     p = add_la(return_to);
     add_csr_reg(CSRRW, MEPC, p);
     add_random($urandom_range(0, 2));
+    if ($urandom_range(0, 2) == 0) add_csr_reg(rand_csr_form(), MSTATUS, riscv_reg_t'($urandom_range(0, 31)));
     add_plain(MRET);
     add_behind(base, return_to);
     add_random(1);

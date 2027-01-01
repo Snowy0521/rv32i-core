@@ -15,7 +15,8 @@ COV = Path(__file__).resolve().parents[2] / "build" / "cov"
 SUITES = ("tb_cpu", "arch_test", "random")
 
 # Bins that a suite does not have to hit: {suite: {bin or group: why}}. A bin listed here that is hit after all
-# is an error too, so that the list stays true. "group.*": the suite is not meant to fill this covergroup.
+# is an error too, so that the list stays true, except for LINK: whether these are hit depends on the seeds.
+# "group.*": the suite is not meant to fill this covergroup.
 LINK = "the first instruction at a jump target reads the return address only by chance; tb_cpu Tests 30 and 53 do it"
 MISSES = {
     "tb_cpu": {
@@ -24,8 +25,7 @@ MISSES = {
         "cg_csr.form_x_csr.*": "the same",
         "cg_trap.what_x_against.*": "the same",
         "cg_trap.what_x_enable.*": "the same",
-        "cg_trap.csr_age.mtvec_2": "only directly in front of the exception, where a late write shows",
-        "cg_trap.csr_age.mepc_2": "the same with MRET",
+        "cg_trap.csr_age.mepc_2": "only directly in front of MRET, where a late write shows",
         "cg_illegal.behind_load.stall": "the job of the random programs",
         "cg_misaligned_flushed.behind.trap": "the same",
         "cg_misaligned_flushed.behind.mret": "the same",
@@ -66,7 +66,7 @@ def check_suite(hits, misses):
     problems += [(f"not in the coverage model: {g}*", g) for g in groups if not any(n.startswith(g) for n in hits)]
     problems += [(f"never hit, and no reason in MISSES: {n}", n) for n in hits
                  if not hits[n] and n not in singles and not n.startswith(groups)]
-    problems += [(f"hit, but listed in MISSES: {n}", n) for n in singles if hits.get(n)]
+    problems += [(f"hit, but listed in MISSES: {n}", n) for n in singles if hits.get(n) and misses[n] != LINK]
     return [text for text, _ in sorted(problems, key=lambda p: p[1])]
 
 

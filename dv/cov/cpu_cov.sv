@@ -460,6 +460,14 @@ module cpu_cov (
         else trap_what = ex_mem_instruction[20] ? 3'd1 : 3'd0;
     end
 
+    // The instruction directly in front changed the bit that moves, so a value that is one cycle old is wrong
+    logic past_mie, past_mpie, bit_changed;
+    always_ff @(posedge clk) begin
+        past_mie  <= csr_mie;
+        past_mpie <= csr_mpie;
+    end
+    assign bit_changed = mret_mem ? csr_mpie != past_mpie : csr_mie != past_mie;
+
     covergroup cg_trap;
         what: coverpoint trap_what {
             bins ecall = {3'd0}; bins ebreak = {3'd1}; bins mret = {3'd2}; bins illegal_insn = {3'd3};
@@ -476,6 +484,7 @@ module cpu_cov (
         csr_age: coverpoint {mret_mem, trap_csr_age} {
             bins mtvec_1 = {3'b001}; bins mtvec_2 = {3'b010}; bins mepc_1 = {3'b101}; bins mepc_2 = {3'b110};
         }
+        enable_changed: coverpoint mret_mem iff (bit_changed) { bins mie = {1'b0}; bins mpie = {1'b1}; }
     endgroup
 
     // Illegal instructions, when their exception takes effect in MEM

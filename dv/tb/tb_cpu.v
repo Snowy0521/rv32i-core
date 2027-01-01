@@ -1084,6 +1084,33 @@ module tb_cpu;
         emit(SUB(29, 29, 1));
         emit(SW(29, 'h3FC, 0));       // return address - 1
 
+        // Test 54: MIE is written directly in front of an exception, which must save the new value. It was 0 for
+        // several cycles before, so a value that is one cycle old is wrong
+        emit(CSR(CSRRW, 0, MSTATUS, 0));
+        emit_la(11, 4);
+        emit(CSR(CSRRW, 0, MTVEC, 11));
+        emit(CSR(CSRRSI, 0, MSTATUS, 8));
+        emit(ECALL);
+        emit(NOP());
+        emit_save(MSTATUS, 'h400);    // handler
+
+        // Test 55: the same with MPIE and MRET
+        emit(CSR(CSRRW, 0, MSTATUS, 0));
+        emit_la(11, 5);
+        emit(CSR(CSRRW, 0, MEPC, 11));
+        emit(ADDI(29, 0, 'h80));
+        emit(CSR(CSRRW, 0, MSTATUS, 29));
+        emit(MRET);
+        emit(NOP());
+        emit_save(MSTATUS, 'h404);    // returns here
+
+        // Test 56: csrrw with rd = rs1 swaps the register and the CSR, as a handler does with sp and mscratch
+        emit(CSR(CSRRWI, 0, MSCRATCH, 5));
+        emit(ADDI(29, 0, 7));
+        emit(CSR(CSRRW, 29, MSCRATCH, 29));
+        emit(SW(29, 'h408, 0));
+        emit_save(MSCRATCH, 'h40C);
+
         // Test 35: targets more than 2 KB away, the only ones that set bit 11 of the immediate. The offset is
         // 0x808, so without bit 11 the jump goes to 0x8, where a store shows it. Has to be last: it leaves a gap of
         // zeros in the program, which do nothing if they are executed.
@@ -1382,6 +1409,12 @@ module tb_cpu;
         check_mem(32'h3F8, 32'h3, "misaligned accesses on the wrong path");
         // Test 53
         check_mem(32'h3FC, alu_link - 1, "sub on a return address");
+        // Tests 54 and 55
+        check_mem(32'h400, 32'h1880, "ecall behind a write of mie");
+        check_mem(32'h404, 32'h1888, "mret behind a write of mpie");
+        // Test 56
+        check_mem(32'h408, 32'h5, "csrrw with rd = rs1, register");
+        check_mem(32'h40C, 32'h7, "csrrw with rd = rs1, csr");
         // Test 35
         check_mem(32'h16C, 32'h0, "branch target 2 KB away");
         check_mem(32'h170, 32'h0, "jal target 2 KB away");
