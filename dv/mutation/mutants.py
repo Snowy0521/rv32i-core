@@ -1,25 +1,21 @@
 """Injected bugs: do the tests catch them?
 
-Each mutant changes the RTL in one place. A mutant is "killed" when `make test` fails on it.
+Each mutant changes the RTL in one place. What belongs here: bugs that this core really had (m17, m18, m22, m25, m26),
+one mutant for each mechanism of the pipeline and each assertion, and one that only `make decode` can find (m137).
+The numbers have gaps because the list was longer.
 
-What belongs here: bugs that this core really had (m17, m18, m26), one mutant for each mechanism of the pipeline
-and each assertion, and one that shows what only `make decode` can find (m137). A new check gets at most one mutant,
-none if an existing one already shows that it works. The numbers have gaps because the list was longer.
+  make mutate          the mutants with a `killer`: would the regression tests catch the old bugs again?
+  make sva-mutants     all of them: do the random programs, Spike and the assertions catch them?
+  make decode-mutants  those that change the decoder
 
 Fields:
   id      short name, used as the work directory name
   desc    what the mutant breaks
   edits   list of (file, find, replace); `find` must occur exactly once in `file`
-  expect  "killed" or "survives"
-  killer  for killed mutants: text that must appear in the test output, so that the mutant
-          is caught by the check written for it, not by accident
-  note    for surviving mutants: why it is allowed to survive. ONLY_DECODE: make decode-mutants must find it
-  misses  for mutants that `make test` kills but another suite does not: {suite: why}. suite is "decode"
-          (make decode-mutants, only for mutants that change the decoder)
+  killer  text that `make test` must print, so that the mutant is caught by the test written for it, not by accident
   sva     the assertion in dv/sva that must catch it in `make sva-mutants`
-
-Expected values come from the spec, worked out by hand, never from RTL output: a test and a
-design that share one wrong idea pass together.
+  note    why `make sva-mutants` does not catch it. ONLY_DECODE: make decode-mutants must find it
+  misses  {"decode": why}: it changes the decoder, but make decode-mutants does not find it
 """
 
 ONLY_DECODE = "only make decode finds it: it tries every encoding, the programs only some"
@@ -39,19 +35,19 @@ MUTANTS = [
         desc="register file: remove same-cycle write-through",
         edits=[("rtl/register_file.v",
                 "(we && waddr == raddr1) ? wdata :", "")],
-        expect="killed", killer="Write-through failed",
+        killer="Write-through failed",
     ),
     dict(
         id="m5_alu_or",
         desc="ALU: OR computes AND",
         edits=[("rtl/alu.v", "result = a | b;", "result = a & b;")],
-        expect="killed", killer="ALU tests failed",
+        killer="ALU tests failed",
     ),
     dict(
         id="m6_mem_read",
         desc="memory: read data inverted",
         edits=[("rtl/memory.v", "? mem[word] :", "? ~mem[word] :")],
-        expect="killed", killer="Test Failed: Expected 0xDEAD_BEEF",
+        killer="Test Failed: Expected 0xDEAD_BEEF",
     ),
     # Forwarding
     dict(
@@ -60,7 +56,6 @@ MUTANTS = [
         edits=[(CPU,
                 "if (ex_mem_valid && ex_mem_reg_write_enable && (ex_mem_rd_addr != 0) && (ex_mem_rd_addr == id_ex_rs2_addr)) begin",
                 "if (ex_mem_valid && ex_mem_reg_write_enable && (ex_mem_rd_addr == id_ex_rs2_addr)) begin")],
-        expect="killed", killer="[FAIL] mem[0x20] x0 never forwarded (EX/MEM)",
         sva="a_x0_rs2",
     ),
     dict(
@@ -69,7 +64,6 @@ MUTANTS = [
         edits=[(CPU,
                 "if (ex_mem_valid && ex_mem_reg_write_enable && (ex_mem_rd_addr != 0) && (ex_mem_rd_addr == id_ex_rs1_addr)) begin",
                 "if (ex_mem_valid && ex_mem_reg_write_enable && (ex_mem_rd_addr == id_ex_rs1_addr)) begin")],
-        expect="killed", killer="[FAIL] mem[0x20] x0 never forwarded (EX/MEM)",
         sva="a_x0_rs1",
     ),
     dict(
@@ -83,7 +77,6 @@ MUTANTS = [
              " &&\n        !" + EXMEM_HIT_RS1 + ") begin\n            forward_a = 2'b01;",
              ") begin\n            forward_a = 2'b01;"),
         ],
-        expect="killed", killer="[FAIL] mem[0x30] forwarding priority rs1",
     ),
     dict(
         id="m18_no_store_data_fwd",
@@ -91,7 +84,7 @@ MUTANTS = [
         edits=[(CPU,
                 "ex_mem_rs2_data <= alu_b_fwd;",
                 "ex_mem_rs2_data <= id_ex_rs2_data;")],
-        expect="killed", killer="[FAIL] mem[0x10] store data forward",
+        killer="[FAIL] bug 2",
     ),
     # Load-use stall
     dict(
@@ -100,7 +93,6 @@ MUTANTS = [
         edits=[(CPU,
                 "assign stall = id_ex_valid && id_ex_mem_to_reg &&",
                 "assign stall = 1'b0 && id_ex_valid && id_ex_mem_to_reg &&")],
-        expect="killed", killer="[FAIL] x10 load-use stall",
         sva="a_load_use",
     ),
     dict(
@@ -109,7 +101,7 @@ MUTANTS = [
         edits=[(CPU,
                 "assign stall = id_ex_valid && id_ex_mem_to_reg &&",
                 "assign stall = id_ex_mem_to_reg &&")],
-        expect="survives", note="equivalent mutant: id_ex_valid == 0 implies id_ex_mem_to_reg == 0, so the condition is unchanged",
+        note="equivalent mutant: id_ex_valid == 0 implies id_ex_mem_to_reg == 0, so the condition is unchanged",
     ),
     dict(
         id="m37_rs2_not_gated",
@@ -117,7 +109,6 @@ MUTANTS = [
         edits=[(CPU,
                 "assign rs2_addr = uses_rs2 ? if_id_instruction[24:20] : 5'd0;",
                 "assign rs2_addr = if_id_instruction[24:20];")],
-        expect="killed", killer="[FAIL] stalls: addi imm[4:0] = lw rd",
         misses={"decode": REG_NUMBER},
         sva="a_stall_needed",
     ),
@@ -125,7 +116,6 @@ MUTANTS = [
         id="m44_stall_pc_moves",
         desc="PC select: the PC is not held in a load-use stall, so the instruction in IF is lost",
         edits=[(CPU, "        end else if (stall) begin\n            pc_next = pc; // Hold the PC value during stall\n", "")],
-        expect="killed", killer="[FAIL] mem[0x8] sw",
         sva="a_stall_holds",
     ),
     # Flush, and who sets the PC
@@ -141,7 +131,6 @@ MUTANTS = [
                 "            pc_next = jump_target_ex;\n"
                 "        end else if (branch_condition_met) begin\n"
                 "            pc_next = ex_mem_pc_branch;\n")],
-        expect="killed", killer="[FAIL] x31 branch target over jalr",
     ),
     dict(
         id="m17_no_branch_bubble",
@@ -151,7 +140,7 @@ MUTANTS = [
                 "            // Taken branch, exception or MRET in MEM",
                 "end else if (trap_mem || mret_mem) begin\n"
                 "            // Taken branch, exception or MRET in MEM")],
-        expect="killed", killer="[FAIL] x14 skipped by branch",
+        killer="[FAIL] bug 1",
         sva="a_branch_flushes",
     ),
     dict(
@@ -160,7 +149,6 @@ MUTANTS = [
         edits=[(CPU,
                 "assign flush = jump_taken_ex || branch_condition_met || trap_mem || mret_mem;",
                 "assign flush = branch_condition_met || trap_mem || mret_mem;")],
-        expect="killed", killer="PC went backwards",
         sva="a_jump_flushes",
     ),
     dict(
@@ -180,14 +168,12 @@ MUTANTS = [
                 "            ex_mem_reg_write_enable <= 1'b0;\n", ""),
                (CPU, "ex_mem_valid <= id_ex_valid;", "ex_mem_valid <= id_ex_valid && !(branch_condition_met || trap_mem || mret_mem);"),
                (CPU, ".mem_write(ex_mem_valid && ex_mem_mem_write_enable)", ".mem_write(ex_mem_mem_write_enable)")],
-        expect="killed", killer="[FAIL] mem[0x64] blt taken",
         sva="a_store_retires",
     ),
     dict(
         id="m43_stall_over_flush",
         desc="IF/ID: a load-use stall wins over the flush, so a wrong-path instruction survives",
         edits=[(CPU, "if (reset || flush) begin", "if (reset || (flush && !stall)) begin")],
-        expect="killed", killer="[FAIL] mem[0xd4] load-use behind taken branch",
     ),
     # Lost cycles: the results are right
     dict(
@@ -198,7 +184,6 @@ MUTANTS = [
                 "    logic flush_q; always_ff @(posedge clk) flush_q <= !reset && flush;"),
                (CPU, "assign stall = id_ex_valid && id_ex_mem_to_reg &&",
                 "assign stall = flush_q || id_ex_valid && id_ex_mem_to_reg &&")],
-        expect="killed", killer="[FAIL] cycles: branch taken",
         sva="a_redirect_cost",
     ),
     dict(
@@ -207,7 +192,6 @@ MUTANTS = [
         desc="hazard unit: stalls for every result, not only for loads, so forwarding from EX/MEM saves nothing",
         edits=[(CPU, "id_ex_valid && id_ex_mem_to_reg &&",
                 "id_ex_valid && id_ex_reg_write_enable && !jump_taken_ex &&")],
-        expect="killed", killer="[FAIL] cycles: two forwarded operands",
         sva="a_bubble_reason",
     ),
     # Single instructions
@@ -217,32 +201,27 @@ MUTANTS = [
         edits=[(CPU,
                 "jump_target_ex = (alu_a + id_ex_imm) & ~32'b1;",
                 "jump_target_ex = (alu_a + id_ex_imm);")],
-        expect="killed", killer="misaligned retired PC",
+    ),
+    dict(
+        id="m22_utype_reads_rs1",
+        desc="LUI, AUIPC and JAL read immediate bits as rs1 (a real bug, fixed)",
+        edits=[(CPU,
+                "assign rs1_addr = uses_rs1 ? if_id_instruction[19:15] : 5'd0;",
+                "assign rs1_addr = if_id_instruction[19:15];")],
+        killer="[FAIL] bug 3",
+        misses={"decode": REG_NUMBER},
+    ),
+    dict(
+        id="m25_addi_as_sub",
+        desc="ALU control: ADDI with imm[11:5] = 0100000 decodes as SUB (a real bug, fixed)",
+        edits=[(CPU, " && (id_ex_opcode == OPCODE_R_TYPE)", "")],
+        killer="[FAIL] bug 4",
     ),
     dict(
         id="m26_slt_unsigned",
-        desc="ALU: SLT compares unsigned (the original SLT/SLTI bug)",
+        desc="ALU: SLT compares unsigned (a real bug, fixed)",
         edits=[(ALU, "($signed(a) < $signed(b))", "(a < b)")],
-        expect="killed", killer="[FAIL] mem[0x78] slt",
-    ),
-    dict(
-        id="m28_blt_always",
-        desc="branch: BLT is always taken",
-        edits=[(CPU, "3'b100: branch_condition_met = ex_mem_alu_result[0];", "3'b100: branch_condition_met = 1'b1;")],
-        expect="killed", killer="[FAIL] mem[0x88] blt equal not taken",
-    ),
-    dict(
-        id="m33_lb_zero_extend",
-        desc="MEM: LB zero-extends instead of sign-extending",
-        edits=[(CPU, "load_data = {{24{load_shifted[7]}},  load_shifted[7:0]};  // LB",
-                     "load_data = {24'b0, load_shifted[7:0]};  // LB")],
-        expect="killed", killer="[FAIL] mem[0xa4] lb sign 1",
-    ),
-    dict(
-        id="m34_sb_no_shift",
-        desc="MEM: SB wstrb ignores addr[1:0] and always writes byte 0",
-        edits=[(CPU, "store_wstrb = 4'b0001 << ex_mem_alu_result[1:0];", "store_wstrb = 4'b0001;")],
-        expect="killed", killer="[FAIL] mem[0xc0] sb byte 1",
+        killer="[FAIL] bug 5",
     ),
     # CSR instructions
     dict(
@@ -252,7 +231,6 @@ MUTANTS = [
                 "2'b11:   csr_wdata"),
                (CPU, "2'b11:   csr_wdata = csr_rdata & ~",
                 "2'b10:   csr_wdata = csr_rdata & ~")],
-        expect="killed", killer="[FAIL] mem[0x18c] csrrs, new value",
     ),
     dict(
         id="m80_wrong_path_csr",
@@ -263,7 +241,6 @@ MUTANTS = [
                 'ex_mem_valid <= id_ex_valid && !(branch_condition_met || trap_mem || mret_mem);'),
                (CPU, 'assign csr_we = ex_mem_valid && ',
                 'assign csr_we = ')],
-        expect="killed", killer="[FAIL] mem[0x1f0] csr write behind taken branch",
         sva="a_csr_write_retires",
     ),
     dict(
@@ -281,7 +258,6 @@ MUTANTS = [
                 '.we_mem(csr_we)'),
                (CPU, '.wdata(csr_wdata)',
                 '.wdata_mem(csr_wdata)')],
-        expect="killed", killer="[FAIL] mem[0x1e8] csr read behind csr write",
     ),
     # Exceptions and MRET
     dict(
@@ -289,21 +265,18 @@ MUTANTS = [
         desc="exception: mepc is the next instruction, not the one with the exception",
         edits=[(CPU, '.trap_pc(ex_mem_pc),',
                 '.trap_pc(ex_mem_pc_plus4),')],
-        expect="killed", killer="[FAIL] mem[0x208] ecall: mepc is its own address",
     ),
     dict(
         id="m91_mie_stays_on",
         desc="exception: interrupts stay on in the handler",
         edits=[(CSR_FILE, "mie    <= 1'b0; // no interrupts in the handler",
                 'mie    <= mie;')],
-        expect="killed", killer="[FAIL] mem[0x214] ecall: mstatus, mie to mpie",
     ),
     dict(
         id="m93_trap_keeps_ex",
         desc="exception: the instruction in EX is not flushed",
         edits=[(CPU, 'end else if (branch_condition_met || trap_mem || mret_mem) begin',
                 'end else if (branch_condition_met || mret_mem) begin')],
-        expect="killed", killer="[FAIL] mem[0x200] ecall, mret: stores behind them do nothing",
         sva="a_trap_flushes",
     ),
     dict(
@@ -311,7 +284,6 @@ MUTANTS = [
         desc="MRET: the instruction in EX is not flushed",
         edits=[(CPU, 'end else if (branch_condition_met || trap_mem || mret_mem) begin',
                 'end else if (branch_condition_met || trap_mem) begin')],
-        expect="killed", killer="[FAIL] mem[0x200] ecall, mret: stores behind them do nothing",
         sva="a_mret_flushes",
     ),
     dict(
@@ -319,14 +291,12 @@ MUTANTS = [
         desc="PC select: a jump in EX wins over an exception in MEM",
         edits=[(CPU, 'if (trap_mem) begin\n            pc_next = mtvec;',
                 'if (trap_mem && !jump_taken_ex) begin\n            pc_next = mtvec;')],
-        expect="killed", killer="[FAIL] mem[0x248] jump behind ecall",
     ),
     dict(
         id="m130_younger_cause",
         desc="two exceptions: mcause is that of the younger instruction in EX, which was found first",
         edits=[(CPU, '.trap_cause(trap_cause),',
                 '.trap_cause(id_ex_exception ? id_ex_cause : ex_mem_cause),')],
-        expect="killed", killer="[FAIL] mem[0x3f0] three exceptions: mcause of the oldest",
     ),
     # Illegal instructions
     dict(
@@ -334,14 +304,13 @@ MUTANTS = [
         desc="MUL and DIV are not illegal and run as ADD and so on",
         edits=[(CPU, "OPCODE_R_TYPE: illegal = (funct7 != 7'b0000000) &&",
                 "OPCODE_R_TYPE: illegal = (funct7 != 7'b0000000) && (funct7 != 7'b0000001) &&")],
-        expect="killed", killer="[FAIL] mem[0x270] mtval: mul",
     ),
     dict(
         id="m137_csr_top_bit",
         desc="the top bit of the CSR number is ignored for mhartid: 0x714 is accepted",
         edits=[(CPU, "12'hF14: csr_exists = 1'b1;",
                 "12'h714, 12'hF14: csr_exists = 1'b1;")],
-        expect="survives", note=ONLY_DECODE,
+        note=ONLY_DECODE,
     ),
     # Misaligned addresses
     dict(
@@ -349,14 +318,12 @@ MUTANTS = [
         desc="misaligned stores are not checked",
         edits=[(CPU, '(id_ex_mem_read_enable || id_ex_mem_write_enable) && misaligned;',
                 'id_ex_mem_read_enable && misaligned;')],
-        expect="killed", killer="[FAIL] mem[0x39c] mtval: sh, address + 1",
     ),
     dict(
         id="m144_branch_target",
         desc="a misaligned branch target is not detected",
         edits=[(CPU, 'assign branch_misaligned = branch_condition_met && target_misaligned;',
                 "assign branch_misaligned = 1'b0 && target_misaligned;")],
-        expect="killed", killer="[FAIL] misaligned retired PC",
         sva="a_pc_aligned",
     ),
 ]

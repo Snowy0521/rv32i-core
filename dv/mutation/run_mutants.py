@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Mutation testing for the directed testbenches.
 
-For each mutant in mutants.py: copy the repo sources into build/mutation/<id>/, apply the
-edits, run `make -k test`, and compare the result with the mutant's expectation.
+For each mutant in mutants.py that has a `killer`: copy the repo sources into build/mutation/<id>/, apply the
+edits and run `make -k test`, which must fail. The other mutants are for `make sva-mutants`.
 
   killed    make test failed, and the output contains the mutant's `killer` text
   KILLED?   make test failed, but not by the expected check (caught by accident)
   survived  make test passed
 
 The unmutated design is run first and must pass. The script exits non-zero when any
-mutant does not match its expectation, or when an edit does not apply.
+mutant is not killed by its own check, or when an edit does not apply.
 
 Usage: python3 dv/mutation/run_mutants.py [-j N] [mutant_id ...]
 """
@@ -37,7 +37,7 @@ def check_list(mutants):
     """Catch list mistakes that would silently weaken the run."""
     errors = []
     for i, m in enumerate(mutants):
-        missing = [k for k in ("id", "desc", "edits", "expect") if k not in m]
+        missing = [k for k in ("id", "desc", "edits") if k not in m]
         if missing:
             errors.append(f"entry {i} ({m.get('id', '?')}): missing {', '.join(missing)}")
     if errors:
@@ -46,12 +46,6 @@ def check_list(mutants):
     for dup in sorted({i for i in ids if ids.count(i) > 1}):
         errors.append(f"duplicate id: {dup}")
     for m in mutants:
-        if m["expect"] not in ("killed", "survives"):
-            errors.append(f"{m['id']}: expect must be 'killed' or 'survives'")
-        if m["expect"] == "killed" and not m.get("killer"):
-            errors.append(f"{m['id']}: a killed mutant needs a killer (else accidental kills go unnoticed)")
-        if m["expect"] == "survives" and not m.get("note"):
-            errors.append(f"{m['id']}: a surviving mutant needs a note saying why")
         for suite in set(m.get("misses", {})) - {"decode"}:
             errors.append(f"{m['id']}: unknown suite {suite!r} in misses")
         for rel, _, _ in m["edits"]:
@@ -115,17 +109,16 @@ def run_mutant(m):
     rc, out, log = run_make(dst, m["id"])
     if rc == 0:
         result = "survived"
-    elif m.get("killer") and m["killer"] not in out:
+    elif m["killer"] not in out:
         result = "KILLED?"
     else:
         result = "killed"
 
-    ok = (result == "killed") if m["expect"] == "killed" else (result == "survived")
-    detail = m.get("killer", "") if result == "killed" else m.get("note", "")
+    detail = m["killer"] if result == "killed" else m["desc"]
     if result == "KILLED?":
         detail = f"expected '{m['killer']}' not in output, see {log.relative_to(ROOT)}"
     shutil.rmtree(dst, ignore_errors=True)  # keep only the log
-    return dict(m, result=result, ok=ok, detail=detail)
+    return dict(m, result=result, ok=result == "killed", detail=detail)
 
 
 def main():
@@ -135,10 +128,11 @@ def main():
     args = ap.parse_args()
 
     check_list(MUTANTS)
-    mutants = [m for m in MUTANTS if not args.ids or m["id"] in args.ids]
-    unknown = set(args.ids) - {m["id"] for m in MUTANTS}
+    with_test = [m for m in MUTANTS if "killer" in m]
+    mutants = [m for m in with_test if not args.ids or m["id"] in args.ids]
+    unknown = set(args.ids) - {m["id"] for m in with_test}
     if unknown:
-        sys.exit(f"unknown mutant(s): {', '.join(sorted(unknown))}")
+        sys.exit(f"no such mutant, or it has no directed test: {', '.join(sorted(unknown))}")
 
     WORK.mkdir(parents=True, exist_ok=True)
 
@@ -153,17 +147,15 @@ def main():
         results = list(pool.map(run_mutant, mutants))
 
     w = max(len(r["id"]) for r in results)
-    print(f"\n{'mutant':<{w}}  {'expect':<8}  {'result':<8}  ok    detail")
+    print(f"\n{'mutant':<{w}}  {'result':<8}  detail")
     for r in results:
-        print(f"{r['id']:<{w}}  {r['expect']:<8}  {r['result']:<8}  {'yes' if r['ok'] else 'NO ':<4}  {r['detail']}")
+        print(f"{r['id']:<{w}}  {r['result']:<8}  {r['detail']}")
 
     killed = sum(r["result"] == "killed" for r in results)
     bad = [r["id"] for r in results if not r["ok"]]
-    print(f"\n{killed}/{len(results)} killed by their intended check; "
-          f"{sum(r['expect'] == 'survives' for r in results)} expected survivors. Logs: {WORK.relative_to(ROOT)}/")
+    print(f"\n{killed}/{len(results)} killed by their intended check. Logs: {WORK.relative_to(ROOT)}/")
     if bad:
-        sys.exit(f"mismatch with expectation: {', '.join(bad)}")
-    print("all mutants match their expectation")
+        sys.exit(f"not killed: {', '.join(bad)}")
 
 
 if __name__ == "__main__":

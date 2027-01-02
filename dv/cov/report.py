@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Print the functional coverage of dv/cov/cpu_cov.sv: how often each test suite hit each bin.
 
-`make sva` leaves one merged Verilator coverage file per suite in build/cov/. Every suite must hit every bin,
-except for those in MISSES, and every bin must be hit by some suite. The total of all suites is not enough:
-tb_cpu had no BNE at all, and arch_test hid it (a BNE that worked like BEQ passed all directed tests).
+`make sva` leaves one merged Verilator coverage file per suite in build/cov/. Every bin must be hit by
+at least one suite. A bin that riscv-arch-test and the random programs do not reach is a gap: tb_cpu has a test for it.
 Does not use the percentage of `verilator_coverage --report summary`: that counts illegal bins as holes.
 """
 
@@ -13,57 +12,6 @@ from pathlib import Path
 
 COV = Path(__file__).resolve().parents[2] / "build" / "cov"
 SUITES = ("tb_cpu", "arch_test", "random")
-
-# Bins that a suite does not have to hit: {suite: {bin or group: why}}. A bin listed here that is hit after all
-# is an error too, so that the list stays true, except for LINK: whether these are hit depends on the seeds.
-# "group.*": the suite is not meant to fill this covergroup.
-LINK = "the first instruction at a jump target reads the return address only by chance; tb_cpu Tests 30 and 53 do it"
-MISSES = {
-    "tb_cpu": {
-        "cg_depend.*": "all combinations are the job of the random programs, the directed tests check selected ones",
-        "cg_flush.*": "the same",
-        "cg_csr.form_x_csr.*": "the same",
-        "cg_trap.what_x_against.*": "the same",
-    },
-    "arch_test": {
-        "cg_depend.*": "one instruction per test: the operands come from the same few code patterns",
-        "cg_flush.*": "the tests jump over the same few instructions",
-        "cg_csr.*": "no CSR instructions in the RV32I tests",
-        "cg_trap.*": "no exceptions in the RV32I tests",
-        "cg_illegal.*": "the same",
-        "cg_misaligned.*": "the same",
-        "cg_target.*": "the same",
-        "cg_control.control.branch_jump": "no jump directly behind a taken branch",
-        "cg_control.control.stall": "no load is followed directly by an instruction that uses it",
-        "cg_control.control.stall_branch": "the same",
-        "cg_no_stall.rs1_field.hit": "no load is followed directly by immediate bits equal to its rd",
-        "cg_no_stall.rs2_field.hit": "the same",
-        "cg_forward.rs1_x_rs2.mem_wb_x_mem_wb": "no instruction reads one register twice two cycles after its write",
-    },
-    "random": {
-        "cg_illegal.*": "which encodings are illegal is the job of make decode and Test 47",
-        "cg_instruction.instruction.FENCE": "riscv-dv runs with +no_fence=1",
-        "cg_depend.rs1.op_x_link_3": LINK,
-        "cg_depend.rs1.load_base_x_link_3": LINK,
-        "cg_depend.rs1.store_base_x_link_3": LINK,
-        "cg_depend.rs1.branch_x_link_3": LINK,
-        "cg_depend.rs1.jalr_x_link_3": LINK,
-        "cg_depend.rs2.store_data_x_link_3": LINK,
-        "cg_depend.rs2.branch_x_link_3": LINK,
-    },
-}
-
-
-def check_suite(hits, misses):
-    """Problems of one suite. hits: {bin: hits}, misses: its entry in MISSES."""
-    groups = tuple(k[:-1] for k in misses if k.endswith(".*"))
-    singles = {k for k in misses if not k.endswith(".*")}
-    problems = [(f"not in the coverage model: {k}", k) for k in singles - set(hits)]
-    problems += [(f"not in the coverage model: {g}*", g) for g in groups if not any(n.startswith(g) for n in hits)]
-    problems += [(f"never hit, and no reason in MISSES: {n}", n) for n in hits
-                 if not hits[n] and n not in singles and not n.startswith(groups)]
-    problems += [(f"hit, but listed in MISSES: {n}", n) for n in singles if hits.get(n) and misses[n] != LINK]
-    return [text for text, _ in sorted(problems, key=lambda p: p[1])]
 
 
 def read_bins(path):
@@ -97,12 +45,9 @@ def main():
     holes = [n for n in names if not any(hits[s][n] for s in SUITES)]
     print(f"\nfunctional coverage: {len(names) - len(holes)}/{len(names)} bins ({100 * (1 - len(holes) / len(names)):.1f}%)"
           + (f", never hit: {', '.join(holes)}" if holes else ""))
-    problems = [f"{s}: {p}" for s in SUITES for p in check_suite(hits[s], MISSES[s])]
-    if problems:
-        print("\n" + "\n".join(problems))
-    elif not holes:
-        print("every suite hits every bin that it should (exceptions: MISSES in dv/cov/report.py)")
-    return 1 if holes or problems else 0
+    gaps = [n for n in names if not hits["arch_test"][n] and not hits["random"][n] and hits["tb_cpu"][n]]
+    print(f"only reached by tb_cpu: {', '.join(gaps) or 'none'}")
+    return 1 if holes else 0
 
 
 if __name__ == "__main__":

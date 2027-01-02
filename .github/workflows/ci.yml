@@ -22,5 +22,5 @@ jobs:
           iverilog -V | head -n 1
       - name: Directed tests
         run: make test
-      - name: Mutation testing (do the tests still catch every injected bug?)
+      - name: Mutation testing (would the regression tests catch the old bugs again?)
         run: make mutate

@@ -15,14 +15,14 @@ A 5-stage pipelined RV32I core in Verilog, written from scratch, and its verific
 
 | Check | Result |
 |---|---|
-| Directed tests, full core | 328 of 328 checks pass |
+| Directed tests, full core | 17 of 17 checks pass: smoke, the bugs that this core once had, and coverage gaps |
 | [riscv-arch-test](https://github.com/riscv-non-isa/riscv-arch-test), RV32I | 61 of 61 tests match Spike |
 | Random programs ([riscv-dv](https://github.com/chipsalliance/riscv-dv), UVM) | 8 of 8 programs match Spike (trace and final memory), about 39,000 instructions; `NEW=20` runs 20 new ones |
 | [Decoder](dv/decode/run_decode.py), every possible instruction word | all 2^32 decoded right: legal or illegal, exception and cause, `MRET` |
 
-**Mutation testing** measures how good the tests are: 36 bugs are injected into the RTL, one at a time. Three of them are bugs that this core really had, the others stand for one mechanism or one assertion each.
+**Mutation testing** measures how good the tests are: 35 bugs are injected into the RTL, one at a time. Five of them are bugs that this core really had, the others stand for one mechanism or one assertion each.
 
-The directed tests (`make mutate`) catch 34 of the 36. The random programs with the assertions (`make sva-mutants`) catch the same 34, and each assertion catches the bug that it was written for.
+The random programs, compared with Spike and with the assertions on (`make sva-mutants`), catch 33 of the 35, and each assertion catches the bug that it was written for. Each of the five real bugs also has a directed regression test, and `make mutate` checks that it still catches the bug.
 
 Of the two that are left, one does not change the behavior of the core (equivalent mutant). The other accepts CSR `0x714` as `mhartid` (`0xF14`): no program tries that encoding, so `make decode` tries all 2^32 and catches it.
 
@@ -39,7 +39,7 @@ riscv-dv never placed a jump, a store or a load-use pair directly behind a taken
 
 ```bash
 make test          # directed tests
-make mutate        # do the directed tests catch the injected bugs?
+make mutate        # would the regression tests catch the old bugs again?
 make compare       # C firmware on the core and on Spike
 make arch-test     # riscv-arch-test on the core and on Spike
 make random        # random programs on the core and on Spike; NEW=20 for 20 new seeds

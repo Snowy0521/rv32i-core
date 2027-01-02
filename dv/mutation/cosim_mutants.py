@@ -52,7 +52,7 @@ def run(name, find, work_dir, mem_addr_bits, jobs, sim_name):
     print(f"\n{'mutant':<28}found by")
     count, errors, unexplained, stale, silent = 0, [], [], [], []
     for m, (found, error) in zip(MUTANTS, outcomes):
-        reason = m["note"] if m["expect"] == "survives" else None
+        reason = m.get("note")
         if error:
             errors.append(m["id"])
             text = f"ERROR: {error}"

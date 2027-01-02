@@ -91,8 +91,8 @@ test-memory:
 test-cpu:
 	$(call run_tb,tb_cpu,$(RTL))
 
-# Mutation testing: each mutant in dv/mutation/mutants.py must be killed by its intended
-# check (or survive, if listed as an expected survivor). MUTANTS="m1_no_writethrough ..." runs a subset.
+# Mutation testing: would the directed tests catch the bugs that this core once had? Each mutant in
+# dv/mutation/mutants.py with a `killer` must be killed by its own test. MUTANTS="m1_no_writethrough ..." runs a subset.
 mutate:
 	python3 dv/mutation/run_mutants.py $(MUTANTS)
 
@@ -161,7 +161,7 @@ sva:
 	$(RUN_RANDOM)
 
 # Functional coverage: how often did each suite create the situations in dv/cov/cpu_cov.sv?
-# Fails if a suite misses one that it should have, see MISSES in dv/cov/report.py.
+# Fails if no suite reaches one of them.
 cov: sva
 	python3 dv/cov/report.py
 
@@ -200,7 +200,7 @@ help:
 	@echo "make test           all directed testbenches (Icarus)"
 	@echo "make test-cpu       full-core testbench; PLUSARGS=\"+events +trace +vcd\" for hazard log / trace / waveform"
 	@echo "make test-alu | test-regfile | test-memory"
-	@echo "make mutate         mutation testing: check that the tests catch each bug in dv/mutation/mutants.py"
+	@echo "make mutate         do the regression tests catch the old bugs again? (dv/mutation/mutants.py)"
 	@echo "make run-fw         build firmware (sw/) and run it on Icarus until it writes tohost: PASS/FAIL"
 	@echo "make spike          run the same firmware ELF on Spike, the reference model: PASS/FAIL"
 	@echo "make compare        run the firmware on the core and on Spike, compare every retired instruction"
